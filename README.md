@@ -2,7 +2,7 @@
 
 A modern Android music client for **Subsonic**-compatible servers ([Navidrome](https://www.navidrome.org/), Airsonic, Gonic, …).
 
-Dark or light themes, jazzy design. Apple Music-style polish. Smooth Jetpack Compose UI. Now with **Android Auto** for the car and **casting to your speakers** — AirPlay 2 (HomePod, Apple TV), Chromecast, and Sonos/DLNA.
+Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta Sans typography, lit hero buttons, and a shared-element morph between the mini-player and full player. Smooth Jetpack Compose UI. Now with **Android Auto** for the car and **casting to your speakers** — AirPlay 2 (HomePod, Apple TV), Chromecast, and Sonos/DLNA.
 
 > Built and tested on a real device (Android 13), but **it may not be stable on all devices**. Bug reports, fixes, and improvements from the community are very welcome — that's why it's here.
 
@@ -14,7 +14,8 @@ Dark or light themes, jazzy design. Apple Music-style polish. Smooth Jetpack Com
 - **Speaker casting** — AirPlay 2 to HomePod & Apple TV with seek and volume control, classic AirPlay (RAOP) fallback, Chromecast, and Sonos/DLNA
 - **Full library browsing** — artists, albums, songs, genres, search
 - **Dark and Light themes** — the classic jazzy dark look or a clean white theme, switchable in Settings
-- **Now Playing** with queue management, shuffle, repeat
+- **Now Playing** with queue management, shuffle, repeat, and a shared-element morph from the mini-player
+- **Swipe-to-reveal** song rows and a mini-player that sits cleanly above the navigation bar
 - **Synced lyrics** with tap-to-seek
 - **Vertical mixer-style EQ** with preset chips, AutoEQ headphone profiles, compressor, volume boost, and skip silence
 - **Audiobook mode** — playback speed, resume points, and bookmarks
