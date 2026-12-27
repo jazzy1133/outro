@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.SystemClock
 import androidx.media3.common.Player
+import com.opus.music.Graph
 import com.opus.music.Session
 import com.opus.music.cast.raop.RaopTransport
 import com.opus.music.network.Song
@@ -18,43 +19,46 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** Speaker families Outro can cast to. */
-enum class SpeakerKind(val label: String) {
-    SONOS("Sonos"),
-    CHROMECAST("Chromecast"),
-    AIRPLAY("AirPlay"),
-}
+/**
+ * One-time latch for "the Cast framework is unusable on this phone"
+ * (no Google Play services — the Dynamite loader failure). Before this,
+ * every speaker scan re-hit the failure; the informative line is logged
+ * exactly once per process (to the in-app AirPlay log, where the user
+ * can see it) and later scans can skip the doomed attempt. Only
+ * module-missing failures latch — other Cast failures are unaffected.
+ * Ported from Airvia 1.2.4's CastIntegration latch.
+ */
+object CastModuleLatch {
+    private val latched = java.util.concurrent.atomic.AtomicBoolean(false)
 
-/** A discovered speaker. */
-sealed interface SpeakerDevice {
-    val id: String
-    val name: String
-    val kind: SpeakerKind
-}
+    fun isLatched(): Boolean = latched.get()
 
-data class SonosSpeaker(
-    override val id: String,
-    override val name: String,
-    val avTransportUrl: String,
-) : SpeakerDevice {
-    override val kind: SpeakerKind = SpeakerKind.SONOS
-}
+    /** True if [t]'s cause chain contains a Play-services module failure. */
+    fun isModuleMissing(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            val name = cur.javaClass.name
+            if ("ModuleUnavailable" in name || "DynamiteModule" in name) return true
+            cur = cur.cause
+        }
+        return false
+    }
 
-/** A discovered AirPlay/RAOP speaker (HomePod, Apple TV, AirPort Express …). */
-data class AirPlaySpeaker(
-    override val id: String,
-    override val name: String,
-    val host: String,
-    val port: Int,
     /**
-     * Raw `et` TXT-record value (e.g. "0,3,5"): the encryption types the
-     * speaker advertises — 0 = clear, 1 = classic RSA key exchange
-     * (a=rsaaeskey), 3/5 = FairPlay (needs Apple's keys; unsupported).
-     * The ANNOUNCE must offer one of these, or the speaker rejects it.
+     * If [t] is a module-missing failure, latch and log the one-time
+     * line; returns true. Returns false for any other failure (caller
+     * handles those as before).
      */
-    val et: String? = null,
-) : SpeakerDevice {
-    override val kind: SpeakerKind = SpeakerKind.AIRPLAY
+    fun noteFailure(t: Throwable): Boolean {
+        if (!isModuleMissing(t)) return false
+        if (latched.compareAndSet(false, true)) {
+            com.opus.music.cast.raop.RaopLogger.log(
+                "[cast] Chromecast unavailable on this phone (no Google Play services) — " +
+                    "AirPlay, Sonos and DLNA are unaffected",
+            )
+        }
+        return true
+    }
 }
 
 /** Transport that plays a stream URL on a speaker.
@@ -86,6 +90,22 @@ interface UrlSpeakerTransport {
      * dead session and every control (seek included) was swallowed.
      */
     fun setOnSessionFailedListener(listener: ((String) -> Unit)?) {}
+
+    /**
+     * Set [device]'s volume (0..100). Default no-op for transports
+     * without volume control. May block (Sonos SOAP) — [CastManager]
+     * always calls this off the main thread.
+     */
+    fun setVolume(device: SpeakerDevice, percent: Int) {}
+
+    /**
+     * [device]'s current volume (0..100) as reported by the speaker,
+     * or null when unknown. Push transports (AirPlay) only attenuate
+     * sender-side and cannot know the speaker's own level, so they
+     * keep the null default and [CastManager] seeds from the
+     * persisted per-device value instead. May block — call off-main.
+     */
+    fun currentVolume(device: SpeakerDevice): Int? = null
 }
 
 /** Optional: resume a paused speaker in place (no track restart). */
@@ -111,13 +131,13 @@ private class SonosTransport : UrlSpeakerTransport, ResumableCastTransport,
     override val kind = SpeakerKind.SONOS
     override fun discover(timeoutMs: Int): List<SpeakerDevice> =
         SonosDlna.discover(timeoutMs).map {
-            SonosSpeaker(it.udn, it.name, it.avTransportUrl)
+            SonosSpeaker(it.udn, it.name, it.avTransportUrl, it.renderingControlUrl)
         }
 
     private fun sonosOf(device: SpeakerDevice): SonosDlna.SonosDevice {
         val s = device as? SonosSpeaker
             ?: throw IllegalArgumentException("not a Sonos device")
-        return SonosDlna.SonosDevice(s.id, s.name, s.avTransportUrl)
+        return SonosDlna.SonosDevice(s.id, s.name, s.avTransportUrl, s.renderingControlUrl)
     }
 
     override fun play(device: SpeakerDevice, url: String, title: String, artist: String) =
@@ -134,6 +154,16 @@ private class SonosTransport : UrlSpeakerTransport, ResumableCastTransport,
 
     override fun seek(device: SpeakerDevice, positionMs: Long) =
         SonosDlna.seek(sonosOf(device), positionMs)
+
+    override fun setVolume(device: SpeakerDevice, percent: Int) =
+        SonosDlna.setVolume(sonosOf(device), percent)
+
+    override fun currentVolume(device: SpeakerDevice): Int? =
+        try {
+            SonosDlna.getVolume(sonosOf(device))
+        } catch (_: Exception) {
+            null
+        }
 
     override fun probe(device: SpeakerDevice): CastProbeState =
         when (SonosDlna.transportState(sonosOf(device))) {
@@ -222,7 +252,9 @@ object CastManager {
             registerTransport(ChromecastTransport(context.applicationContext))
         } catch (t: Throwable) {
             // Cast SDK unavailable (no Play services, missing classes, …):
-            // Chromecast simply won't be listed.
+            // Chromecast simply won't be listed. A missing Play-services
+            // module gets the one-time explanatory log line.
+            CastModuleLatch.noteFailure(t)
         }
         try {
             registerTransport(Ap2Transport(context.applicationContext))
@@ -262,6 +294,9 @@ object CastManager {
                         all += t.discover(3500)
                     } catch (th: Throwable) {
                         // One broken transport must not kill the whole scan.
+                        // A missing Play-services module latches its
+                        // one-time log line here.
+                        CastModuleLatch.noteFailure(th)
                     }
                 }
                 _devices.value = all.distinctBy { it.kind to it.id }
@@ -322,7 +357,7 @@ object CastManager {
         scope.launch {
             try {
                 transport.play(device, url, song.title, song.artist ?: "")
-                applyCastVolume()
+                seedCastVolume(transport, device, gen)
             } catch (e: Exception) {
                 if (gen == generation) {
                     _state.value = CastState.Error("Couldn't cast: ${e.message}")
@@ -494,17 +529,33 @@ object CastManager {
             var sawPlaying = false
             var pushedAt = SystemClock.elapsedRealtime()
             var retried = false
+            // Consecutive dead probes (UNKNOWN, or PAUSED while we
+            // believe we are playing): the zombie-session watchdog.
+            var deadProbes = 0
+            var wasPaused = false
             while (gen == generation && token == monitorToken) {
                 delay(2000)
                 val pb = _playback.value ?: break
                 if (pb.device.id != device.id) break
                 if (!pb.isPlaying) {
-                    // Paused by the user: a STOPPED report here is the
-                    // pause, not a track end. Re-arm the watchdogs.
+                    // Paused by the user: a STOPPED/PAUSED report
+                    // here is the pause, not a track end or a dead
+                    // speaker. Re-arm the watchdogs — legit
+                    // paused-by-user must never trip them.
                     sawPlaying = false
                     pushedAt = SystemClock.elapsedRealtime()
                     retried = false
+                    deadProbes = 0
+                    wasPaused = true
                     continue
+                }
+                if (wasPaused) {
+                    // Just resumed: give the speaker the same start
+                    // grace as a fresh push before PAUSED/UNKNOWN
+                    // probes count against it.
+                    wasPaused = false
+                    pushedAt = SystemClock.elapsedRealtime()
+                    deadProbes = 0
                 }
                 val st = try {
                     probe.probe(device)
@@ -515,8 +566,12 @@ object CastManager {
                     CastProbeState.PLAYING -> {
                         sawPlaying = true
                         retried = false
+                        deadProbes = 0
                     }
                     CastProbeState.ENDED -> {
+                        // A definitive answer: the speaker is alive,
+                        // whatever the track-end logic decides below.
+                        deadProbes = 0
                         if (sawPlaying) {
                             handleTrackEnded(gen)
                             break
@@ -535,6 +590,7 @@ object CastManager {
                         }
                     }
                     CastProbeState.TRANSITIONING -> {
+                        deadProbes = 0
                         if (!sawPlaying &&
                             SystemClock.elapsedRealtime() - pushedAt > 45_000
                         ) {
@@ -542,7 +598,27 @@ object CastManager {
                             break
                         }
                     }
-                    else -> {}
+                    CastProbeState.PAUSED, CastProbeState.UNKNOWN -> {
+                        // We believe we are playing (pb.isPlaying was
+                        // checked above; user pause never reaches
+                        // here), yet the speaker reports paused or
+                        // nothing at all. ~10 s of that (5 probes)
+                        // means a dead/zombie session or a receiver
+                        // taken over elsewhere: clear the cast state
+                        // instead of routing controls into the corpse
+                        // forever. Exception: the start grace — a
+                        // Chromecast connect+LOAD legitimately probes
+                        // UNKNOWN for up to ~20 s before first
+                        // PLAYING/TRANSITIONING, and killing that
+                        // would orphan a healthy cast.
+                        val inStartGrace = !sawPlaying &&
+                            SystemClock.elapsedRealtime() - pushedAt <= 20_000
+                        if (!inStartGrace) deadProbes++
+                        if (deadProbes >= 5) {
+                            handleSessionFailed(gen, "Speaker stopped responding")
+                            break
+                        }
+                    }
                 }
             }
         }
@@ -646,25 +722,39 @@ object CastManager {
     // Cast volume (drives the speaker, not the phone)
     // ------------------------------------------------------------------
 
-    private val _castVolume = MutableStateFlow(100)
+    /**
+     * Casting speaker's volume, 0..100 — what the UI slider and the
+     * hardware keys show/drive. Seeded per cast by [seedCastVolume];
+     * 50 before the first cast (never a hardcoded 100: the first
+     * volume-down press used to send 95 to a speaker sitting at 30).
+     */
+    private val _castVolume = MutableStateFlow(50)
     val castVolume: StateFlow<Int> = _castVolume.asStateFlow()
 
-    /** Set the casting speaker's volume (0..100). No-op when not casting. */
+    /**
+     * Generation in which the user (or a persisted-value restore)
+     * actually set the volume. Until then the seeded value is
+     * display-only and must not be pushed to the speaker — see
+     * [seedCastVolume] / [applyCastVolume].
+     */
+    @Volatile
+    private var castVolumeSetGen = -1
+
+    private var volumeDispatchJob: Job? = null
+
+    /**
+     * Set the casting speaker's volume (0..100) and persist it for
+     * that device. When not casting, only the displayed value moves.
+     */
     fun setCastVolume(percent: Int) {
         val p = percent.coerceIn(0, 100)
         _castVolume.value = p
         CastVolumeKeys.updateVolume(p)
         val st = _state.value as? CastState.Casting ?: return
         val transport = transportFor(st.device.kind) ?: return
-        scope.launch {
-            try {
-                when (transport) {
-                    is Ap2Transport -> transport.setVolume(p)
-                    is RaopTransport -> transport.setVolume(p)
-                }
-            } catch (_: Exception) {
-            }
-        }
+        castVolumeSetGen = generation
+        persistCastVolume(st.device.id, p)
+        dispatchCastVolume(transport, st.device)
     }
 
     /** Nudge the casting speaker's volume by [delta] percent. */
@@ -672,8 +762,96 @@ object CastManager {
         setCastVolume(_castVolume.value + delta)
     }
 
-    /** Re-apply the stored cast volume after a (re)start of playback. */
+    /**
+     * Send the current [castVolume] to the speaker, debounced:
+     * slider drags and key repeats collapse into one send of the
+     * latest value, so slow transports (Sonos SOAP) can't apply
+     * stale values out of order. No-op if the cast moved on.
+     */
+    private fun dispatchCastVolume(transport: UrlSpeakerTransport, device: SpeakerDevice) {
+        val gen = generation
+        volumeDispatchJob?.cancel()
+        volumeDispatchJob = scope.launch {
+            delay(120)
+            if (gen != generation) return@launch
+            val st = _state.value as? CastState.Casting ?: return@launch
+            if (st.device.id != device.id) return@launch
+            try {
+                transport.setVolume(device, _castVolume.value)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Seed [castVolume] once a cast has started, in priority order:
+     * 1. the volume the speaker itself reports — display only, it is
+     *    already at that level;
+     * 2. the persisted per-device value (the user's own last setting
+     *    for this speaker) — displayed and applied;
+     * 3. 50 — displayed only, NOT applied until the user first
+     *    adjusts, so starting a cast never blasts or ducks a speaker
+     *    whose level we don't know.
+     * A user adjustment during the connect window wins over seeding.
+     */
+    private fun seedCastVolume(
+        transport: UrlSpeakerTransport,
+        device: SpeakerDevice,
+        gen: Int,
+    ) {
+        if (gen != generation || castVolumeSetGen == gen) return
+        val reported = try {
+            transport.currentVolume(device)
+        } catch (_: Exception) {
+            null
+        }
+        if (gen != generation || castVolumeSetGen == gen) return
+        when {
+            reported != null -> {
+                val p = reported.coerceIn(0, 100)
+                _castVolume.value = p
+                CastVolumeKeys.updateVolume(p)
+                persistCastVolume(device.id, p)
+            }
+            else -> {
+                val persisted = persistedCastVolume(device.id)
+                if (persisted != null) {
+                    _castVolume.value = persisted
+                    CastVolumeKeys.updateVolume(persisted)
+                    castVolumeSetGen = gen
+                    dispatchCastVolume(transport, device)
+                } else {
+                    _castVolume.value = 50
+                    CastVolumeKeys.updateVolume(50)
+                }
+            }
+        }
+    }
+
+    /**
+     * Re-apply the cast volume after a track change / push-transport
+     * restart — but only once it has actually been set this cast
+     * (user adjustment or persisted restore). A display-only seed
+     * (reported level, or the 50 fallback) must never be pushed:
+     * that was the volume-blast bug.
+     */
     private fun applyCastVolume() {
-        if (_castVolume.value != 100) setCastVolume(_castVolume.value)
+        if (castVolumeSetGen != generation) return
+        val st = _state.value as? CastState.Casting ?: return
+        val transport = transportFor(st.device.kind) ?: return
+        dispatchCastVolume(transport, st.device)
+    }
+
+    private fun persistedCastVolume(deviceId: String): Int? = try {
+        Graph.settings.getCastVolume(deviceId)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun persistCastVolume(deviceId: String, percent: Int) {
+        try {
+            Graph.settings.setCastVolume(deviceId, percent)
+        } catch (_: Exception) {
+        }
     }
 }

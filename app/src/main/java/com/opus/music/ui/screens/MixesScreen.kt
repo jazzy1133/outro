@@ -66,8 +66,13 @@ private data class MixDef(
 private val MIXES = listOf(
     MixDef("heavy", "Heavy Rotation", "Your most-played tracks", Icons.Filled.TrendingUp),
     MixDef("jumpback", "Jump Back In", "Recently played", Icons.Filled.History),
+    MixDef("onrepeat", "On Repeat", "Played often in the last month", Icons.Filled.Refresh),
     MixDef("forgotten", "Forgotten Favorites", "Starred songs you rarely play", Icons.Filled.Refresh),
-    MixDef("daily", "Daily Mix", "A fresh shuffle of your favorites, daily", Icons.Filled.Shuffle)
+    MixDef("loved_left", "Loved, Left Behind", "Favorites not played in 45 days", Icons.Filled.History),
+    MixDef("new_favorites", "New Favorites", "Starred in the last 30 days", Icons.Filled.TrendingUp),
+    MixDef("deepcuts", "Deep Cuts", "Played once or twice — rediscover them", Icons.Filled.Shuffle),
+    MixDef("daily", "Daily Mix", "A fresh shuffle of your favorites, daily", Icons.Filled.Shuffle),
+    MixDef("onthisday", "On This Day", "What you played on this day before", Icons.Filled.History)
 )
 
 /**
@@ -77,32 +82,58 @@ private val MIXES = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MixesScreen(nav: NavController) {
-    val scope = rememberCoroutineScope()
-    var starredIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var mixSongs by remember { mutableStateOf<Map<String, List<SongMeta>>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
-    var playingMix by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         loading = true
         // Compute off the main thread, then publish to Compose state on Main.
-        val starred: Set<String>
         val mixes: Map<String, List<SongMeta>>
         withContext(Dispatchers.IO) {
             val stats = Graph.stats
-            val candidates = stats.topPlayed(500)
-            starred = try {
-                Session.client?.api()?.getStarred()?.response?.starred?.song
-                    ?.map { it.id }?.toSet().orEmpty()
-            } catch (_: Exception) { emptySet() }
+            val candidates = stats.topPlayed(500).toMutableList()
+            val starredSongs = try {
+                Session.music?.starred()?.song.orEmpty()
+            } catch (_: Exception) { emptyList() }
+            val starred = starredSongs.map { it.id }.toSet()
+            // Fold in starred songs with no local plays — Forgotten
+            // Favorites used to miss exactly those.
+            val known = candidates.map { it.meta.id }.toSet()
+            for (song in starredSongs) {
+                if (song.id !in known) {
+                    candidates.add(
+                        com.opus.music.data.MixCandidate(
+                            SongMeta(song.id, song.title, song.artist, song.album,
+                                song.coverArt, song.duration, song.suffix),
+                            playCount = 0, starred = true,
+                            starredAtMs = SmartMixes.parseStarredAt(song.starred),
+                            rating = song.userRating ?: 0
+                        )
+                    )
+                } else {
+                    val i = candidates.indexOfFirst { it.meta.id == song.id }
+                    if (i >= 0) candidates[i] = candidates[i].copy(
+                        starred = true,
+                        starredAtMs = SmartMixes.parseStarredAt(song.starred),
+                        rating = song.userRating ?: 0
+                    )
+                }
+            }
+            val now = System.currentTimeMillis()
             mixes = mapOf(
                 "heavy" to SmartMixes.heavyRotation(candidates, 50),
                 "jumpback" to stats.recentlyPlayed(50),
+                "onrepeat" to SmartMixes.onRepeat(candidates, 50, now),
                 "forgotten" to SmartMixes.forgottenFavorites(candidates, starred, 50),
-                "daily" to SmartMixes.dailyMix(candidates, starred, 50)
+                "loved_left" to SmartMixes.lovedNotPlayed(candidates, starred, 50, now),
+                "new_favorites" to SmartMixes.newFavorites(candidates, 50, now),
+                "deepcuts" to SmartMixes.deepCuts(
+                    candidates, starred, 50, now / 86_400_000L
+                ),
+                "daily" to SmartMixes.dailyMix(candidates, starred, 50),
+                "onthisday" to SmartMixes.onThisDay(stats.history(2000), 50, now)
             )
         }
-        starredIds = starred
         mixSongs = mixes
         loading = false
     }
@@ -110,45 +141,15 @@ fun MixesScreen(nav: NavController) {
     fun playMix(id: String) {
         val metas = mixSongs[id].orEmpty()
         if (metas.isEmpty()) return
-        playingMix = id
-        scope.launch(Dispatchers.IO) {
-            // Resolve full Song objects for playback (need stream ids + metadata).
-            val api = Session.client?.api()
-            val songs = ArrayList<Song>()
-            if (api != null) {
-                for (m in metas) {
-                    try {
-                        val res = api.search3(m.title + " " + (m.artist ?: ""), songCount = 5)
-                        val hits = res.response.searchResult3?.song.orEmpty()
-                        // Prefer the exact id, then a title+artist match. Never
-                        // take a blind first hit — a wrong song is worse than
-                        // a stub built from cached metadata.
-                        val hit = hits.firstOrNull { it.id == m.id }
-                            ?: hits.firstOrNull {
-                                it.title.equals(m.title, ignoreCase = true) &&
-                                    (m.artist == null ||
-                                        it.artist.equals(m.artist, ignoreCase = true))
-                            }
-                        if (hit != null) songs.add(hit)
-                    } catch (_: Exception) { }
-                    if (songs.size >= 50) break
-                }
-            }
-            // Fallback: build minimal Song stubs from cached metadata.
-            if (songs.isEmpty()) {
-                for (m in metas) songs.add(
-                    Song(id = m.id, title = m.title, artist = m.artist,
-                        album = m.album, coverArt = m.coverArt,
-                        duration = m.duration, suffix = m.suffix)
-                )
-            }
-            withContext(Dispatchers.Main) {
-                try {
-                    PlayerManager.playSongs(songs, 0, Graph.downloads)
-                } catch (_: Exception) { }
-                playingMix = null
-            }
+        // Song stubs carry the real server id + metadata; playback
+        // resolves the stream/download URL from the id. (The old
+        // search-per-song resolution was slow and could pick wrong.)
+        val songs = metas.map { meta ->
+            Song(id = meta.id, title = meta.title, artist = meta.artist,
+                album = meta.album, coverArt = meta.coverArt,
+                duration = meta.duration, suffix = meta.suffix)
         }
+        PlayerManager.playSongs(songs, 0, Graph.downloads)
     }
 
     Scaffold(
@@ -173,7 +174,17 @@ fun MixesScreen(nav: NavController) {
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { Spacer(Modifier.height(4.dp)) }
+            item {
+                Column {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Smart playlists made from your listening — they update themselves.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
             items(MIXES) { mix ->
                 val songs = mixSongs[mix.id].orEmpty()
                 Card(
@@ -206,12 +217,13 @@ fun MixesScreen(nav: NavController) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (playingMix == mix.id) {
-                            CircularProgressIndicator(Modifier.size(24.dp))
-                        } else {
-                            Icon(Icons.Filled.PlayArrow, "Play mix",
-                                tint = MaterialTheme.colorScheme.primary)
-                        }
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            if (songs.isEmpty()) "Play mix unavailable" else "Play mix",
+                            tint = if (songs.isEmpty())
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }

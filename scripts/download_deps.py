@@ -379,6 +379,9 @@ def main():
         ("org.nanohttpd", "nanohttpd", "2.3.1"),
         ("com.google.android.gms", "play-services-cast-framework", "21.4.0"),
         ("org.jetbrains.kotlin", "kotlin-stdlib", "2.0.20"),
+        # JankStats (Phase C3) — LAST on purpose: first-seen-wins means
+        # its stale floor versions can never stomp the graph above.
+        ("androidx.metrics", "metrics-performance", "1.0.0-beta01"),
     ]
     for g, a, v in direct:
         if not v:

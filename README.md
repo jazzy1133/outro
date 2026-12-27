@@ -16,6 +16,7 @@ Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta S
 - **Dark and Light themes** — the classic jazzy dark look or a clean white theme, switchable in Settings
 - **Now Playing** with queue management, shuffle, repeat, and a shared-element morph from the mini-player
 - **Swipe-to-reveal** song rows and a mini-player that sits cleanly above the navigation bar
+- **Motion round (1.4.8)** — now-playing equalizer in song rows, buffering ring around Play, download progress ring, finger-follow Up next sheet, pull-to-refresh resistance, drag-to-reorder lift, shrinking large titles, stacked toasts
 - **Synced lyrics** with tap-to-seek
 - **Vertical mixer-style EQ** with preset chips, AutoEQ headphone profiles, compressor, volume boost, and skip silence
 - **Audiobook mode** — playback speed, resume points, and bookmarks

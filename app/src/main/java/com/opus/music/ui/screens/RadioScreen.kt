@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
@@ -95,7 +96,7 @@ fun RadioScreen(nav: NavController) {
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item { Spacer(Modifier.height(4.dp)) }
-                    items(stations, key = { it.id }) { s ->
+                    itemsIndexed(stations, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "station" }) { _, s ->
                         Card(
                             modifier = Modifier.fillMaxWidth()
                                 .clickable { PlayerManager.playUrl(s.streamUrl, s.name) },

@@ -6,7 +6,6 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Response
-import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.net.URLEncoder
@@ -16,11 +15,19 @@ import java.util.UUID
 private const val API_VERSION = "1.16.1"
 private const val CLIENT_NAME = "Outro"
 
-/** Adds Subsonic token auth (u/t/s/v/c/f) to every request. */
-class AuthInterceptor(private val config: ServerConfig) : Interceptor {
+/**
+ * Adds Subsonic token auth (u/t/s/v/c/f) to every request. The salt and
+ * token are computed once per [SubsonicClient] instance and shared with
+ * its direct URLs: a fresh salt per call made every cover-art URL string
+ * unique, defeating Coil's URL-keyed cache on every recomposition.
+ * (Subsonic token auth permits salt reuse; it is not a nonce.)
+ */
+class AuthInterceptor(
+    private val config: ServerConfig,
+    private val salt: String,
+    private val token: String,
+) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
-        val salt = UUID.randomUUID().toString().replace("-", "").take(12)
-        val token = md5Hex(config.password + salt)
         val url = chain.request().url.newBuilder()
             .addQueryParameter("u", config.username)
             .addQueryParameter("t", token)
@@ -41,11 +48,24 @@ fun md5Hex(input: String): String {
 class SubsonicClient(val config: ServerConfig) {
     val baseUrl: String = config.baseUrl.trim().trimEnd('/') + "/"
 
+    // One salt (and token) for the life of this client, so stream and
+    // cover-art URLs are stable per session and Coil can cache by URL.
+    private val salt: String = UUID.randomUUID().toString().replace("-", "").take(12)
+    private val token: String = md5Hex(config.password + salt)
+
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
+    // No HttpLoggingInterceptor: request URLs carry the auth token, so
+    // nothing request-shaped is logged in shipped builds.
+    // Funnel/cellular links are slow to wake (cold TLS, handover):
+    // OkHttp's 10s defaults turned slow into false "unreachable".
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor(AuthInterceptor(config))
-        .addInterceptor(HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BASIC))
+        .addInterceptor(AuthInterceptor(config, salt, token))
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val retrofit: Retrofit = Retrofit.Builder()
@@ -57,8 +77,6 @@ class SubsonicClient(val config: ServerConfig) {
     fun api(): SubsonicApi = retrofit.create(SubsonicApi::class.java)
 
     private fun authQuery(extra: String): String {
-        val salt = UUID.randomUUID().toString().replace("-", "").take(12)
-        val token = md5Hex(config.password + salt)
         val u = URLEncoder.encode(config.username, "UTF-8")
         return "u=$u&t=$token&s=$salt&v=$API_VERSION&c=$CLIENT_NAME$extra"
     }
@@ -72,7 +90,10 @@ class SubsonicClient(val config: ServerConfig) {
     /** Cover art URL for Coil / notifications. */
     fun coverArtUrl(coverArtId: String?, size: Int = 500): String? {
         if (coverArtId.isNullOrBlank()) return null
+        // R2 two buckets: thumb / large. HQ toggle switches bucket sizes.
+        val hq = try { com.opus.music.Graph.settings.isArtworkHighQuality() } catch (_: Exception) { true }
+        val bucket = if (size <= 300) (if (hq) 384 else 192) else (if (hq) 1024 else 768)
         return "${baseUrl}rest/getCoverArt.view?id=${URLEncoder.encode(coverArtId, "UTF-8")}&" +
-            authQuery("&size=$size")
+            authQuery("&size=$bucket")
     }
 }

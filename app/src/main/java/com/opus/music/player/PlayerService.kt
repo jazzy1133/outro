@@ -22,6 +22,17 @@ class PlayerService : MediaLibraryService() {
         } catch (e: Throwable) {
             android.util.Log.e("PlayerService", "super.onCreate failed", e)
         }
+        // Cold start from Android Auto / widget: the UI may never have
+        // run, so initialise the graph + session here (previously
+        // Graph.settings threw and playback never started).
+        try {
+            Graph.init(this)
+            Graph.settings.ensureInit()
+            val config = Graph.settings.getActiveAccount()?.toConfig()
+            if (config != null && com.opus.music.Session.music == null) {
+                try { com.opus.music.Session.open(config) } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
         try {
             val s0 = Graph.settings
             val player = ExoPlayer.Builder(this)
@@ -29,7 +40,9 @@ class PlayerService : MediaLibraryService() {
                 .setSkipSilenceEnabled(try { s0.isSkipSilence() } catch (_: Exception) { false })
                 .build()
             EngineHolder.exoPlayer = player
-            session = MediaLibrarySession.Builder(this, player, AutoLibraryCallback()).build()
+            session = MediaLibrarySession.Builder(this, player, AutoLibraryCallback())
+                .setCustomLayout(listOf(AutoLibraryCallback.favoriteButton()))
+                .build()
             // Keep the home-screen widget in sync with playback state.
             try {
                 player.addListener(object : Player.Listener {
@@ -47,7 +60,16 @@ class PlayerService : MediaLibraryService() {
                     applicationContext,
                     player,
                     songLookup = { id -> PlayerManager.queueSongs.value.firstOrNull { it.id == id } },
-                    mediaItemFor = { song -> PlayerManager.mediaItemFor(song) }
+                    mediaItemFor = { song -> PlayerManager.mediaItemFor(song) },
+                    replayGainFor = { id ->
+                        val song = PlayerManager.queueSongs.value
+                            .firstOrNull { it.id == id }
+                        ReplayGainMath.linearGain(
+                            song?.replayGain,
+                            try { Graph.settings.getReplayGainMode() }
+                            catch (_: Exception) { ReplayGainMath.MODE_TRACK }
+                        )
+                    }
                 )
                 engine.fadeSec = try { Graph.settings.getCrossfadeSec() } catch (_: Exception) { 0 }
                 EngineHolder.crossfade = engine
@@ -118,6 +140,17 @@ class PlayerService : MediaLibraryService() {
                     }
                 } catch (_: Exception) { }
             }
+            com.opus.music.widget.WidgetActions.ACTION_FAVORITE -> {
+                try {
+                    val id = EngineHolder.exoPlayer?.currentMediaItem?.mediaId
+                    val song = PlayerManager.queueSongs.value.firstOrNull { it.id == id }
+                    if (song != null) {
+                        PlayerManager.toggleFavorite(song, onDone = {
+                            com.opus.music.widget.WidgetUpdater.refresh(this@PlayerService)
+                        })
+                    }
+                } catch (_: Exception) { }
+            }
             com.opus.music.widget.WidgetActions.ACTION_PREV -> {
                 try {
                     if (com.opus.music.cast.CastManager.isCasting) {
@@ -131,7 +164,8 @@ class PlayerService : MediaLibraryService() {
         if (intent?.action in setOf(
                 com.opus.music.widget.WidgetActions.ACTION_TOGGLE,
                 com.opus.music.widget.WidgetActions.ACTION_NEXT,
-                com.opus.music.widget.WidgetActions.ACTION_PREV
+                com.opus.music.widget.WidgetActions.ACTION_PREV,
+                com.opus.music.widget.WidgetActions.ACTION_FAVORITE
             )
         ) {
             com.opus.music.widget.WidgetUpdater.refresh(this)

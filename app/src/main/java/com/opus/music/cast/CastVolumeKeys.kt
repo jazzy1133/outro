@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.VolumeProvider
 import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import com.opus.music.player.PlayerManager
@@ -87,8 +88,37 @@ object CastVolumeKeys {
                 if (active) {
                     vp.setCurrentVolume(CastManager.castVolume.value)
                     s.setPlaybackToRemote(vp)
+                    // Report PLAYING so Android treats this as the
+                    // active remote session on all OEM builds —
+                    // without a playback state some builds route the
+                    // hardware keys to the local stream instead.
+                    s.setPlaybackState(
+                        PlaybackState.Builder()
+                            .setState(
+                                PlaybackState.STATE_PLAYING,
+                                PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                                1f,
+                            )
+                            .setActions(
+                                PlaybackState.ACTION_PLAY or
+                                    PlaybackState.ACTION_PAUSE or
+                                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                                    PlaybackState.ACTION_STOP,
+                            )
+                            .build(),
+                    )
                     s.isActive = true
                 } else {
+                    s.setPlaybackState(
+                        PlaybackState.Builder()
+                            .setState(
+                                PlaybackState.STATE_NONE,
+                                PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                                0f,
+                            )
+                            .build(),
+                    )
                     s.isActive = false
                     s.setPlaybackToLocal(
                         AudioAttributes.Builder()

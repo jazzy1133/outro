@@ -41,7 +41,9 @@ class CrossfadeEngine(
     private val appContext: Context,
     private val main: ExoPlayer,
     private val songLookup: (String) -> Song?,
-    private val mediaItemFor: (Song) -> MediaItem
+    private val mediaItemFor: (Song) -> MediaItem,
+    /** Linear ReplayGain factor for a media id (1f = no change). */
+    private val replayGainFor: (String) -> Float = { 1f }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -57,6 +59,14 @@ class CrossfadeEngine(
     @Volatile private var xfadeGainMain = 1f
     @Volatile private var helperT = 0f
     @Volatile private var sleepGain = 1f
+    // Phase D2 soft fades + F1 ReplayGain. applyVolumes() stays the ONLY
+    // writer of player volume; every gain is a multiplicand there.
+    @Volatile private var softGain = 1f
+    @Volatile private var rgGain = 1f
+    @Volatile private var helperGain = 1f
+    private var softJob: Job? = null
+    // Phase E2: the helper's currently preloaded (prepared, unplayed) item.
+    @Volatile private var preloadedId: String? = null
 
     init {
         main.addListener(object : Player.Listener {
@@ -71,6 +81,10 @@ class CrossfadeEngine(
                     // A manual seek (not from quickSwitch) invalidates the overlap.
                     if (xfading) abortXfade()
                 }
+                // New current item: its ReplayGain applies, and the new
+                // "next" becomes the pre-cache candidate.
+                refreshRg()
+                preloadNext()
             }
 
             override fun onPositionDiscontinuity(
@@ -105,9 +119,26 @@ class CrossfadeEngine(
     }
 
     private fun applyVolumes() {
-        try { main.volume = (xfadeGainMain * sleepGain).coerceIn(0f, 1f) } catch (_: Exception) { }
-        try { helper?.volume = (helperT * sleepGain).coerceIn(0f, 1f) } catch (_: Exception) { }
+        try {
+            main.volume = (xfadeGainMain * sleepGain * softGain * rgGain)
+                .coerceIn(0f, 1f)
+        } catch (_: Exception) { }
+        try {
+            helper?.volume = (helperT * sleepGain * helperGain)
+                .coerceIn(0f, 1f)
+        } catch (_: Exception) { }
     }
+
+    /** Refresh the ReplayGain factor for the item now current on main. */
+    private fun refreshRg() {
+        try {
+            val id = main.currentMediaItem?.mediaId ?: return
+            rgGain = replayGainFor(id)
+            applyVolumes()
+        } catch (_: Exception) { }
+    }
+
+    fun isMainPlaying(): Boolean = try { main.isPlaying } catch (_: Exception) { false }
 
     // ---------------- monitor & trigger ----------------
 
@@ -116,6 +147,10 @@ class CrossfadeEngine(
         monitorJob = scope.launch {
             while (isActive) {
                 delay(250)
+                // Keeps the pre-cache (E2) fresh even when the queue is
+                // edited without a track transition; no-ops when the
+                // helper already holds the right next item.
+                try { preloadNext() } catch (_: Exception) { }
                 try { checkTrigger() } catch (_: Exception) { }
             }
         }
@@ -146,6 +181,12 @@ class CrossfadeEngine(
         }
         val nextId = try { main.getMediaItemAt(nextIdx).mediaId } catch (_: Exception) { return }
         val song = songLookup(nextId) ?: return
+        // Smart fade: never overlap consecutive tracks of the same album
+        // (gapless intent), and never fade a repeat-one restart.
+        if (nextIdx == main.currentMediaItemIndex) return
+        val curId = try { main.currentMediaItem?.mediaId } catch (_: Exception) { null }
+        val curAlbum = curId?.let { songLookup(it)?.albumId }
+        if (!curAlbum.isNullOrBlank() && curAlbum == song.albumId) return
         beginXfade(song, useFade)
     }
 
@@ -154,8 +195,15 @@ class CrossfadeEngine(
         xfading = true
         val h = ensureHelper()
         try {
-            h.setMediaItem(mediaItemFor(song))
-            h.prepare()
+            // Reuse the pre-cached item when it's the same track (E2).
+            val reuse = preloadedId == song.id &&
+                h.currentMediaItem?.mediaId == song.id &&
+                h.playbackState != Player.STATE_IDLE
+            if (!reuse) {
+                h.setMediaItem(mediaItemFor(song))
+                h.prepare()
+            }
+            helperGain = replayGainFor(song.id)
             h.volume = 0f
             h.play()
         } catch (_: Exception) {
@@ -274,8 +322,14 @@ class CrossfadeEngine(
     private fun quickSwitch(index: Int, song: Song): Boolean {
         return try {
             val h = ensureHelper()
-            h.setMediaItem(mediaItemFor(song))
-            h.prepare()
+            val reuse = preloadedId == song.id &&
+                h.currentMediaItem?.mediaId == song.id &&
+                h.playbackState != Player.STATE_IDLE
+            if (!reuse) {
+                h.setMediaItem(mediaItemFor(song))
+                h.prepare()
+            }
+            helperGain = replayGainFor(song.id)
             h.volume = 0f
             h.play()
             xfading = true
@@ -321,6 +375,114 @@ class CrossfadeEngine(
         }
     }
 
+    // ---------------- soft fades (Phase D2) ----------------
+
+    private fun rampSoftTo(target: Float, ms: Long) {
+        softJob?.cancel()
+        val from = softGain
+        softJob = scope.launch {
+            val steps = 12
+            val stepMs = (ms / steps).coerceAtLeast(10)
+            for (i in 1..steps) {
+                softGain = from + (target - from) * i / steps.toFloat()
+                applyVolumes()
+                delay(stepMs)
+            }
+            softGain = target
+            applyVolumes()
+        }
+    }
+
+    /** Pause with a ~180 ms fade-out instead of a hard cut. */
+    fun fadeOutAndPause() {
+        softJob?.cancel()
+        val from = softGain
+        softJob = scope.launch {
+            val steps = 12
+            for (i in 1..steps) {
+                softGain = from * (1f - i / steps.toFloat())
+                applyVolumes()
+                delay(15)
+            }
+            try { main.pause() } catch (_: Exception) { }
+            softGain = 1f
+            applyVolumes()
+        }
+    }
+
+    /** Resume with a ~160 ms fade-in from silence. */
+    fun playWithFade() {
+        softJob?.cancel()
+        softGain = 0f
+        applyVolumes()
+        try { main.play() } catch (_: Exception) { }
+        rampSoftTo(1f, 160)
+    }
+
+    /**
+     * Brief volume dip around a seek or a crossfade-off skip — hides
+     * the hard cut (Plexamp-style sweet fade). [action] runs at the
+     * bottom of the dip on the main thread.
+     */
+    fun seekDip(action: () -> Unit) {
+        softJob?.cancel()
+        softJob = scope.launch {
+            val steps = 4
+            for (i in 1..steps) {
+                softGain = 1f - 0.7f * i / steps.toFloat()
+                applyVolumes()
+                delay(15)
+            }
+            try { action() } catch (_: Exception) { }
+            for (i in 1..steps) {
+                softGain = 0.3f + 0.7f * i / steps.toFloat()
+                applyVolumes()
+                delay(20)
+            }
+            softGain = 1f
+            applyVolumes()
+        }
+    }
+
+    /** Skips with crossfade off get the same dip treatment. */
+    fun softSkip(action: () -> Unit) = seekDip(action)
+
+    // ---------------- next-track pre-cache (Phase E2) ----------------
+
+    /**
+     * Prepare the effective next item on the idle helper so a skip or
+     * a crossfade starts instantly. Never plays it; the fade paths
+     * reuse it when the id matches. No-op while a fade owns the helper.
+     */
+    fun preloadNext() {
+        if (xfading) return
+        try {
+            var nextIdx = main.nextMediaItemIndex
+            if (nextIdx == C.INDEX_UNSET) {
+                if (main.repeatMode == Player.REPEAT_MODE_ONE) {
+                    nextIdx = main.currentMediaItemIndex
+                } else {
+                    preloadedId = null
+                    return
+                }
+            }
+            val nextId = main.getMediaItemAt(nextIdx).mediaId
+            if (nextId == preloadedId) return
+            val song = songLookup(nextId) ?: return
+            val h = ensureHelper()
+            if (h.currentMediaItem?.mediaId == nextId &&
+                h.playbackState != Player.STATE_IDLE
+            ) {
+                preloadedId = nextId
+                return
+            }
+            h.setMediaItem(mediaItemFor(song))
+            h.prepare()
+            h.volume = 0f
+            preloadedId = nextId
+        } catch (_: Exception) { }
+    }
+
     // ---------------- smart sleep fade ----------------
 
     /** Fade volume to silence over [fadeMs], then pause. Total wall time [totalMs]. */
@@ -359,6 +521,7 @@ class CrossfadeEngine(
     fun release() {
         stopMonitor()
         cancelSleep()
+        softJob?.cancel()
         abortXfade(silent = true)
         try { helper?.release() } catch (_: Exception) { }
         helper = null

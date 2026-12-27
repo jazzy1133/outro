@@ -24,6 +24,7 @@ object WidgetUpdater {
 
     private data class Ids(
         val layout: Int,
+        val layoutLarge: Int,
         val root: Int,
         val text: Int,
         val title: Int,
@@ -32,16 +33,24 @@ object WidgetUpdater {
         val playPause: Int,
         val next: Int,
         val playIcon: Int,
-        val pauseIcon: Int
+        val pauseIcon: Int,
+        val art: Int,
+        val favorite: Int,
+        val heartIcon: Int,
+        val heartBorderIcon: Int
     )
 
     @Volatile
     private var cached: Ids? = null
+    @Volatile private var artCacheKey: String? = null
+    @Volatile private var artCacheBitmap: android.graphics.Bitmap? = null
+    @Volatile private var artLoadingKey: String? = null
 
     private fun ids(res: Resources, pkg: String): Ids =
         cached ?: synchronized(this) {
             cached ?: Ids(
                 layout = res.getIdentifier("widget_outro", "layout", pkg),
+                layoutLarge = res.getIdentifier("widget_outro_large", "layout", pkg),
                 root = res.getIdentifier("widget_root", "id", pkg),
                 text = res.getIdentifier("widget_text", "id", pkg),
                 title = res.getIdentifier("widget_title", "id", pkg),
@@ -50,7 +59,11 @@ object WidgetUpdater {
                 playPause = res.getIdentifier("widget_play_pause", "id", pkg),
                 next = res.getIdentifier("widget_next", "id", pkg),
                 playIcon = res.getIdentifier("ic_widget_play", "drawable", pkg),
-                pauseIcon = res.getIdentifier("ic_widget_pause", "drawable", pkg)
+                pauseIcon = res.getIdentifier("ic_widget_pause", "drawable", pkg),
+                art = res.getIdentifier("widget_art", "id", pkg),
+                favorite = res.getIdentifier("widget_favorite", "id", pkg),
+                heartIcon = res.getIdentifier("ic_widget_heart", "drawable", pkg),
+                heartBorderIcon = res.getIdentifier("ic_widget_heart_border", "drawable", pkg)
             ).also { cached = it }
         }
 
@@ -58,21 +71,51 @@ object WidgetUpdater {
         try {
             val appContext = context.applicationContext
             val mgr = AppWidgetManager.getInstance(appContext)
-            val ids = mgr.getAppWidgetIds(
+            val smallIds = mgr.getAppWidgetIds(
                 ComponentName(appContext, OutroWidgetProvider::class.java)
             )
-            if (ids.isEmpty()) return
+            val largeIds = mgr.getAppWidgetIds(
+                ComponentName(appContext, OutroWidgetProviderLarge::class.java)
+            )
+            if (smallIds.isEmpty() && largeIds.isEmpty()) return
             val player = EngineHolder.exoPlayer
-            val playing = player?.isPlaying == true
+            // While casting the speaker owns playback; the local player
+            // is paused and would make the widget lie.
+            val cast = com.opus.music.cast.CastManager.playback.value
+            val playing = cast?.isPlaying ?: (player?.isPlaying == true)
             val meta = player?.currentMediaItem?.mediaMetadata
-            val title = meta?.title?.toString()?.takeIf { it.isNotBlank() } ?: "Outro"
-            val artist = meta?.artist?.toString().orEmpty()
+            val title = cast?.song?.title?.takeIf { it.isNotBlank() }
+                ?: meta?.title?.toString()?.takeIf { it.isNotBlank() } ?: "Outro"
+            val artist = cast?.song?.artist ?: meta?.artist?.toString().orEmpty()
+            val currentId = cast?.song?.id ?: player?.currentMediaItem?.mediaId
+            val queueSong = com.opus.music.player.PlayerManager.queueSongs.value
+                .firstOrNull { it.id == currentId } ?: cast?.song
+            val isFavorite = queueSong?.starred != null
+            val artKey = queueSong?.coverArt ?: meta?.artworkUri?.toString()
+            val bitmap = artworkBitmap(appContext, queueSong?.coverArt, meta?.artworkUri, artKey)
             val r = ids(appContext.resources, appContext.packageName)
             if (r.layout == 0 || r.title == 0) return
-            for (id in ids) {
-                val views = RemoteViews(appContext.packageName, r.layout)
+            val targets = smallIds.map { it to r.layout } +
+                largeIds.map { it to (if (r.layoutLarge != 0) r.layoutLarge else r.layout) }
+            for ((id, layoutRes) in targets) {
+                val views = RemoteViews(appContext.packageName, layoutRes)
                 views.setTextViewText(r.title, title)
                 views.setTextViewText(r.artist, artist)
+                if (bitmap != null && r.art != 0) {
+                    views.setImageViewBitmap(r.art, bitmap)
+                }
+                if (r.favorite != 0) {
+                    val heart = if (isFavorite) r.heartIcon else r.heartBorderIcon
+                    if (heart != 0) views.setImageViewResource(r.favorite, heart)
+                    views.setContentDescription(
+                        r.favorite,
+                        if (isFavorite) "Remove from favorites" else "Add to favorites"
+                    )
+                    views.setOnClickPendingIntent(
+                        r.favorite,
+                        serviceIntent(appContext, WidgetActions.ACTION_FAVORITE, id, 4)
+                    )
+                }
                 val icon = if (playing) r.pauseIcon else r.playIcon
                 if (icon != 0) views.setImageViewResource(r.playPause, icon)
                 views.setContentDescription(
@@ -109,6 +152,68 @@ object WidgetUpdater {
         } catch (_: Exception) {
         }
     }
+
+    /**
+     * Widget artwork: cached download art instantly; otherwise fetch the
+     * metadata artwork URI once on a background thread and refresh.
+     * Bitmaps are downscaled — RemoteViews has a strict size budget.
+     */
+    private fun artworkBitmap(
+        context: Context,
+        coverArt: String?,
+        artworkUri: android.net.Uri?,
+        key: String?
+    ): android.graphics.Bitmap? {
+        if (key.isNullOrBlank()) return null
+        if (artCacheKey == key) return artCacheBitmap
+        try {
+            com.opus.music.Graph.init(context)
+            val file = com.opus.music.Graph.downloads.cachedArtFile(coverArt)
+            if (file != null) {
+                val bmp = decodeScaled(file.absolutePath)
+                if (bmp != null) { artCacheKey = key; artCacheBitmap = bmp; return bmp }
+            }
+        } catch (_: Exception) { }
+        val uri = artworkUri ?: return null
+        if (artLoadingKey == key) return null
+        artLoadingKey = key
+        Thread {
+            try {
+                val bmp = if (uri.scheme == "file") {
+                    decodeScaled(uri.path ?: "")
+                } else {
+                    val conn = java.net.URL(uri.toString()).openConnection()
+                    conn.connectTimeout = 5000; conn.readTimeout = 5000
+                    conn.getInputStream().use { input ->
+                        val bytes = input.readBytes()
+                        if (bytes.size > 2_000_000) null
+                        else decodeScaledBytes(bytes)
+                    }
+                }
+                if (bmp != null) {
+                    artCacheKey = key; artCacheBitmap = bmp
+                    refresh(context)
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (artLoadingKey == key) artLoadingKey = null
+            }
+        }.apply { isDaemon = true }.start()
+        return null
+    }
+
+    private fun decodeScaled(path: String): android.graphics.Bitmap? = try {
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+        val bmp = android.graphics.BitmapFactory.decodeFile(path, opts) ?: return null
+        android.graphics.Bitmap.createScaledBitmap(bmp, 156, 156, true)
+    } catch (_: Exception) { null }
+
+    private fun decodeScaledBytes(bytes: ByteArray): android.graphics.Bitmap? = try {
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: return null
+        android.graphics.Bitmap.createScaledBitmap(bmp, 156, 156, true)
+    } catch (_: Exception) { null }
 
     private fun serviceIntent(
         context: Context,

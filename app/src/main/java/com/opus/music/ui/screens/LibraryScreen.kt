@@ -1,6 +1,7 @@
 package com.opus.music.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,30 +13,69 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import com.opus.music.ui.AppRouter
+import com.opus.music.ui.cascadeItem
+import com.opus.music.ui.CoverArt
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.opus.music.Graph
@@ -52,6 +92,9 @@ import com.opus.music.ui.LoadingBox
 import com.opus.music.ui.PlaylistRow
 import com.opus.music.ui.Routes
 import com.opus.music.ui.SongRow
+import com.opus.music.ui.CreatePlaylistDialog
+import com.opus.music.ui.SectionHeader
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.opus.music.ui.vm.LibraryViewModel
 import com.opus.music.ui.vm.LoadState
 
@@ -59,84 +102,366 @@ import com.opus.music.ui.vm.LoadState
 @Composable
 fun LibraryScreen(nav: NavController) {
     val vm: LibraryViewModel = viewModel()
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Artists", "Albums", "Playlists", "Loved")
-
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text("Your Library", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.headlineSmall) })
+    var section by remember { mutableStateOf<String?>(null) }
+    val tab = when (section) {
+        "artists" -> 0; "albums" -> 1; "playlists" -> 2; "favorites" -> 3
+        else -> -1
+    }
+    val pendingSection by AppRouter.pendingLibrarySection
+        .collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSection) {
+        if (pendingSection != null) {
+            section = AppRouter.consumeLibrarySection()
+            if (section == "songs") vm.loadSongs()
         }
-    ) { padding ->
+    }
+    androidx.activity.compose.BackHandler(enabled = section != null) {
+        section = null
+    }
+    var downloadedOnly by remember { mutableStateOf(false) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var artistSort by remember { mutableStateOf(Graph.settings.getArtistSort()) }
+    var playlistSort by remember { mutableStateOf(Graph.settings.getPlaylistSort()) }
+    var gridCols by remember { mutableIntStateOf(Graph.settings.getAlbumGridCols()) }
+    val downloadedIds by Graph.downloads.downloadedIds.collectAsStateWithLifecycle()
+    var downloads by remember { mutableStateOf<List<com.opus.music.data.DownloadInfo>>(emptyList()) }
+    LaunchedEffect(downloadedIds) {
+        downloads = try { Graph.downloads.list() } catch (_: Exception) { emptyList() }
+    }
+    if (showCreatePlaylist) {
+        CreatePlaylistDialog(
+            title = "New playlist",
+            onDismiss = { showCreatePlaylist = false },
+            onCreated = { vm.refreshPlaylists() }
+        )
+    }
+
+    Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            // Smart mixes + radio shortcuts.
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                LibraryShortcut(
-                    title = "Mixes",
-                    subtitle = "Made for you",
-                    icon = Icons.Filled.AutoAwesome,
-                    modifier = Modifier.weight(1f),
-                    onClick = { nav.navigate(Routes.MIXES) }
+            if (section == null) {
+                LibraryHub(
+                    vm = vm,
+                    nav = nav,
+                    downloadedCount = downloadedIds.size,
+                    onSection = { target ->
+                        when (target) {
+                            "downloaded" -> AppRouter.request("downloads")
+                            "genres" -> nav.navigate(Routes.GENRES)
+                            "stats" -> nav.navigate(Routes.STATS)
+                            "mixes" -> nav.navigate(Routes.MIXES)
+                            "radio" -> nav.navigate(Routes.RADIO)
+                            else -> {
+                                section = target
+                                if (target == "songs") vm.loadSongs()
+                            }
+                        }
+                    }
                 )
-                LibraryShortcut(
-                    title = "Radio",
-                    subtitle = "Internet stations",
-                    icon = Icons.Filled.Radio,
-                    modifier = Modifier.weight(1f),
-                    onClick = { nav.navigate(Routes.RADIO) }
-                )
-                LibraryShortcut(
-                    title = "Genres",
-                    subtitle = "Browse by style",
-                    icon = Icons.Filled.Category,
-                    modifier = Modifier.weight(1f),
-                    onClick = { nav.navigate(Routes.GENRES) }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { section = null }) {
+                        Icon(Icons.Filled.ArrowBack, "Back to Library")
+                    }
+                    Text(
+                        when (section) {
+                            "playlists" -> "Playlists"
+                            "favorites" -> "Favorites"
+                            "artists" -> "Artists"
+                            "albums" -> "Albums"
+                            "songs" -> "Songs"
+                            else -> "Library"
+                        },
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                }
+            if (tab in 0..3) {
+                // Sliding segmented pill (1.4.8-test): switch section
+                // without going back to the hub first.
+                val sections = listOf("artists", "albums", "playlists", "favorites")
+                com.opus.music.ui.SlidingSegmented(
+                    options = listOf("Artists", "Albums", "Playlists", "Favorites"),
+                    selected = tab,
+                    onSelect = { section = sections[it] },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             }
-            TabRow(selectedTabIndex = tab) {
-                tabs.forEachIndexed { i, label ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = downloadedOnly,
+                    onClick = { downloadedOnly = !downloadedOnly },
+                    label = { Text("Downloaded only") }
+                )
+                Spacer(Modifier.weight(1f))
+                if (tab in 0..2) {
+                    Column {
+                        TextButton(onClick = { sortMenu = true }) {
+                            Icon(Icons.Filled.Sort, null, modifier = Modifier.padding(end = 6.dp))
+                            Text(when (tab) {
+                                0 -> if (artistSort == "za") "Z–A" else "A–Z"
+                                2 -> if (playlistSort == "updated") "Recently updated" else "Name"
+                                else -> albumSortLabel(vm.albumSort)
+                            })
+                        }
+                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                            when (tab) {
+                                0 -> listOf("az" to "A–Z", "za" to "Z–A").forEach { (v, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label + if (artistSort == v) "  ✓" else "") },
+                                        onClick = {
+                                            sortMenu = false; artistSort = v
+                                            Graph.settings.setArtistSort(v)
+                                        }
+                                    )
+                                }
+                                2 -> listOf("name" to "Name", "updated" to "Recently updated")
+                                    .forEach { (v, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label + if (playlistSort == v) "  ✓" else "") },
+                                            onClick = {
+                                                sortMenu = false; playlistSort = v
+                                                Graph.settings.setPlaylistSort(v)
+                                            }
+                                        )
+                                    }
+                                else -> {
+                                    ALBUM_SORT_OPTIONS.forEach { (value, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label + if (vm.albumSort == value) "  ✓" else "") },
+                                            onClick = { sortMenu = false; vm.changeAlbumSort(value) }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Grid: $gridCols across") },
+                                        onClick = {
+                                            gridCols = if (gridCols == 2) 3 else 2
+                                            Graph.settings.setAlbumGridCols(gridCols)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (tab == 2) {
+                    TextButton(onClick = { showCreatePlaylist = true }) {
+                        Icon(Icons.Filled.Add, null, modifier = Modifier.padding(end = 6.dp))
+                        Text("New playlist")
+                    }
                 }
             }
             when (tab) {
                 0 -> LibraryList(vm.artists, onRetry = vm::refresh,
                     empty = "No artists found.",
-                    content = { artists: List<Artist> ->
-                        LazyColumn { items(artists) { ArtistRow(it) { nav.navigate(Routes.artist(it.id)) } } }
+                    content = { allArtists: List<Artist> ->
+                        val filteredArtists = if (!downloadedOnly) allArtists else {
+                            val names = downloads.mapNotNull { it.artist?.lowercase() }.toSet()
+                            allArtists.filter { it.name.lowercase() in names }
+                        }
+                        val artists = if (artistSort == "za")
+                            filteredArtists.sortedByDescending { it.name.lowercase() }
+                        else filteredArtists.sortedBy { it.name.lowercase() }
+                        if (artists.isEmpty()) {
+                            EmptyBox(if (downloadedOnly) "No downloaded artists yet." else "No artists found.")
+                        } else
+                        LazyColumn { itemsIndexed(artists, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "artist" }) { _, it -> ArtistRow(it) { nav.navigate(Routes.artist(it.id)) } } }
                     })
                 1 -> LibraryList(vm.albums, onRetry = vm::refresh,
                     empty = "No albums found.",
-                    content = { albums: List<Album> ->
+                    content = { allAlbums: List<Album> ->
+                        val albums = if (!downloadedOnly) allAlbums else {
+                            val albumNames = downloads.mapNotNull { it.album?.lowercase() }.toSet()
+                            val pinned = Graph.settings.pinnedAlbumIds()
+                            allAlbums.filter {
+                                it.id in pinned || it.name.lowercase() in albumNames
+                            }
+                        }
+                        if (albums.isEmpty()) {
+                            EmptyBox(if (downloadedOnly) "No downloaded albums yet. Download or pin an album to see it here." else "No albums found.")
+                        } else {
+                        val gridState = rememberLazyGridState()
+                        // Pagination trigger (F7): append the next page
+                        // as the grid nears its end.
+                        LaunchedEffect(gridState, albums.size) {
+                            snapshotFlow {
+                                gridState.layoutInfo.visibleItemsInfo
+                                    .lastOrNull()?.index ?: 0
+                            }.distinctUntilChanged().collect { last ->
+                                if (!downloadedOnly && last >= albums.size - 12) vm.loadMoreAlbums()
+                            }
+                        }
                         LazyVerticalGrid(
-                            GridCells.Fixed(2),
+                            GridCells.Fixed(gridCols),
+                            state = gridState,
                             contentPadding = PaddingValues(16.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            items(albums) { AlbumCard(it, onClick = { nav.navigate(Routes.album(it.id)) }) }
+                            gridItemsIndexed(albums, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "album" }) { _, it ->
+                                AlbumCard(
+                                    it,
+                                    onClick = { nav.navigate(Routes.album(it.id)) },
+                                    fillWidth = true
+                                )
+                            }
+                            if (vm.loadingMoreAlbums) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(16.dp),
+                                        horizontalArrangement = Arrangement.Center
+                                    ) { CircularProgressIndicator() }
+                                }
+                            }
+                        }
                         }
                     })
                 2 -> LibraryList(vm.playlists, onRetry = vm::refresh,
                     empty = "No playlists yet.",
-                    content = { playlists: List<Playlist> ->
-                        LazyColumn { items(playlists) { PlaylistRow(it) { nav.navigate(Routes.playlist(it.id)) } } }
+                    content = { allPlaylists: List<Playlist> ->
+                        val filteredPlaylists = if (!downloadedOnly) allPlaylists else {
+                            val pinned = Graph.settings.pinnedPlaylistIds()
+                            allPlaylists.filter { it.id in pinned }
+                        }
+                        val playlists = if (playlistSort == "updated")
+                            filteredPlaylists.sortedByDescending { it.changed ?: it.created ?: "" }
+                        else filteredPlaylists.sortedBy { it.name.lowercase() }
+                        if (playlists.isEmpty()) {
+                            EmptyBox(
+                                if (downloadedOnly)
+                                    "No kept-downloaded playlists. Open a playlist and turn on Keep downloaded."
+                                else "No playlists yet. Tap New playlist to create one.",
+                                actionLabel = if (downloadedOnly) null else "New playlist",
+                                onAction = if (downloadedOnly) null else ({ showCreatePlaylist = true })
+                            )
+                        } else
+                        LazyColumn { itemsIndexed(playlists, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "playlist" }) { _, it -> PlaylistRow(it) { nav.navigate(Routes.playlist(it.id)) } } }
                     })
-                3 -> LibraryList(vm.loved, onRetry = vm::refresh,
-                    empty = "Tap the heart on anything to build your Loved list.",
-                    content = { songs: List<Song> ->
-                        LazyColumn {
-                            items(songs) { song ->
+                3 -> {
+                    when (val lovedState = vm.loved) {
+                        is LoadState.Loading -> LoadingBox()
+                        is LoadState.Err -> ErrorBox(lovedState.message, vm::refresh)
+                        is LoadState.Ok -> {
+                            val allSongs = lovedState.data
+                            val songs = if (downloadedOnly)
+                                allSongs.filter { it.id in downloadedIds } else allSongs
+                            val lovedAlbums = if (downloadedOnly) {
+                                val names = downloads.mapNotNull { it.album?.lowercase() }.toSet()
+                                vm.lovedAlbums.filter { it.name.lowercase() in names }
+                            } else vm.lovedAlbums
+                            val lovedArtists = if (downloadedOnly) {
+                                val names = downloads.mapNotNull { it.artist?.lowercase() }.toSet()
+                                vm.lovedArtists.filter { it.name.lowercase() in names }
+                            } else vm.lovedArtists
+                            if (songs.isEmpty() && lovedAlbums.isEmpty() && lovedArtists.isEmpty()) {
+                                EmptyBox(
+                                    if (downloadedOnly)
+                                        "No downloaded favorites yet. Loved songs download automatically on Wi-Fi."
+                                    else "Tap the heart on anything to build your Loved list."
+                                )
+                            } else {
+                                LazyColumn {
+                                    if (songs.isNotEmpty()) {
+                                        item { SectionHeader("Loved songs") }
+                                        item {
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                FilledTonalButton(onClick = {
+                                                    PlayerManager.playSongs(songs, 0, Graph.downloads)
+                                                }) {
+                                                    Icon(Icons.Filled.PlayArrow, null,
+                                                        modifier = Modifier.padding(end = 8.dp))
+                                                    Text("Play")
+                                                }
+                                                OutlinedButton(onClick = {
+                                                    PlayerManager.playSongs(
+                                                        songs.shuffled(), 0, Graph.downloads
+                                                    )
+                                                }) {
+                                                    Icon(Icons.Filled.Shuffle, null,
+                                                        modifier = Modifier.padding(end = 8.dp))
+                                                    Text("Shuffle")
+                                                }
+                                            }
+                                        }
+                                        itemsIndexed(songs, key = { i, it -> "loved-$i-${it.id}" },
+                                            contentType = { _, _ -> "song" }) { _, song ->
+                                            SongRow(
+                                                song = song,
+                                                onClick = {
+                                                    PlayerManager.playSongs(
+                                                        songs, songs.indexOf(song), Graph.downloads
+                                                    )
+                                                },
+                                                onGoAlbum = song.albumId?.let { id ->
+                                                    { nav.navigate(Routes.album(id)) }
+                                                },
+                                                onGoArtist = song.artistId?.let { id ->
+                                                    { nav.navigate(Routes.artist(id)) }
+                                                }
+                                            )
+                                        }
+                                    }
+                                    if (lovedAlbums.isNotEmpty()) {
+                                        item { SectionHeader("Loved albums") }
+                                        itemsIndexed(lovedAlbums, key = { i, it -> "la-$i-${it.id}" },
+                                            contentType = { _, _ -> "album" }) { _, album ->
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                                            ) {
+                                                AlbumCard(album,
+                                                    onClick = { nav.navigate(Routes.album(album.id)) })
+                                            }
+                                        }
+                                    }
+                                    if (lovedArtists.isNotEmpty()) {
+                                        item { SectionHeader("Loved artists") }
+                                        itemsIndexed(lovedArtists, key = { i, it -> "lar-$i-${it.id}" },
+                                            contentType = { _, _ -> "artist" }) { _, artist ->
+                                            ArtistRow(artist) { nav.navigate(Routes.artist(artist.id)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> LibraryList(vm.songs, onRetry = vm::loadSongs,
+                    empty = "No songs found.",
+                    content = { allSongs: List<Song> ->
+                        val songs = if (downloadedOnly)
+                            allSongs.filter { it.id in downloadedIds } else allSongs
+                        if (songs.isEmpty()) {
+                            EmptyBox("No downloaded songs yet.")
+                        } else LazyColumn {
+                            itemsIndexed(songs, key = { i, it -> "song-$i-${it.id}" },
+                                contentType = { _, _ -> "song" }) { _, song ->
                                 SongRow(
                                     song = song,
-                                    onClick = { PlayerManager.playSongs(songs, songs.indexOf(song), Graph.downloads) },
-                                    onGoAlbum = song.albumId?.let { id -> { nav.navigate(Routes.album(id)) } },
-                                    onGoArtist = song.artistId?.let { id -> { nav.navigate(Routes.artist(id)) } }
+                                    onClick = {
+                                        PlayerManager.playSongs(
+                                            songs, songs.indexOf(song), Graph.downloads)
+                                    },
+                                    onGoAlbum = song.albumId?.let { id ->
+                                        { nav.navigate(Routes.album(id)) }
+                                    },
+                                    onGoArtist = song.artistId?.let { id ->
+                                        { nav.navigate(Routes.artist(id)) }
+                                    }
                                 )
                             }
                         }
                     })
+            }
             }
         }
     }
@@ -162,39 +487,162 @@ private fun <T> LibraryList(
     }
 }
 
+/**
+ * Apple-Music-style Library hub: big title, simple icon rows with
+ * counts and chevrons, then Recently Added artwork grid.
+ */
 @Composable
-private fun LibraryShortcut(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+private fun LibraryHub(
+    vm: LibraryViewModel,
+    nav: NavController,
+    downloadedCount: Int,
+    onSection: (String) -> Unit
 ) {
-    androidx.compose.material3.Card(
-        modifier = modifier.clickable(onClick = onClick),
-        colors = androidx.compose.material3.CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        )
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+    fun <T> countOf(state: LoadState<List<T>>): String? =
+        (state as? LoadState.Ok)?.data?.size?.toString()
+    val favoritesCount = (vm.loved as? LoadState.Ok)?.data?.size
+        ?.plus(vm.lovedAlbums.size)?.plus(vm.lovedArtists.size)?.toString()
+    val albumsCount = (vm.albums as? LoadState.Ok)?.data?.size
+        ?.let { if (it >= 300) "300+" else it.toString() }
+    val hubListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize(), state = hubListState) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                com.opus.music.ui.ShrinkingLargeTitle(
+                    "Library", hubListState, Modifier.weight(1f)
                 )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                )
+                IconButton(onClick = { nav.navigate(Routes.SETTINGS) }) {
+                    Icon(Icons.Filled.Settings, "Settings")
+                }
             }
         }
+        item { Box(Modifier.cascadeItem(1, "library-hub")) { LibraryRow(Icons.Filled.QueueMusic, "Playlists", countOf(vm.playlists)) { onSection("playlists") } } }
+        item { Box(Modifier.cascadeItem(2, "library-hub")) { LibraryRow(Icons.Filled.Favorite, "Favorites", favoritesCount) { onSection("favorites") } } }
+        item { Box(Modifier.cascadeItem(3, "library-hub")) { LibraryRow(Icons.Filled.Mic, "Artists", countOf(vm.artists)) { onSection("artists") } } }
+        item { Box(Modifier.cascadeItem(4, "library-hub")) { LibraryRow(Icons.Filled.Album, "Albums", albumsCount) { onSection("albums") } } }
+        item { Box(Modifier.cascadeItem(5, "library-hub")) { LibraryRow(Icons.Filled.MusicNote, "Songs", countOf(vm.songs)) { onSection("songs") } } }
+        item { Box(Modifier.cascadeItem(6, "library-hub")) { LibraryRow(Icons.Filled.Download, "Downloaded", downloadedCount.toString()) { onSection("downloaded") } } }
+        item { Box(Modifier.cascadeItem(7, "library-hub")) { LibraryRow(Icons.Filled.Category, "Genres", null) { onSection("genres") } } }
+        item { LibraryRow(Icons.Filled.AutoAwesome, "Mixes", null) { onSection("mixes") } }
+        item { LibraryRow(Icons.Filled.Radio, "Radio", null) { onSection("radio") } }
+        item { LibraryRow(Icons.Filled.BarChart, "Stats", null) { onSection("stats") } }
+        item {
+            SectionHeader("Recently Added", onAction = { onSection("albums") })
+        }
+        when (val state = vm.albums) {
+            is LoadState.Loading -> item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    repeat(2) {
+                        Column(Modifier.weight(1f)) {
+                            CoverArt(null, 160.dp, 14.dp)
+                            Spacer(Modifier.height(8.dp))
+                            Box(
+                                Modifier.fillMaxWidth(0.7f).height(14.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                        }
+                    }
+                }
+            }
+            is LoadState.Err -> item {
+                Column(Modifier.padding(horizontal = 20.dp)) {
+                    Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { vm.refresh() }) { Text("Retry") }
+                }
+            }
+            is LoadState.Ok -> {
+                val recent = state.data.take(6)
+                items(recent.chunked(2)) { pair ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        pair.forEach { album ->
+                            AlbumCard(
+                                album,
+                                onClick = { nav.navigate(Routes.album(album.id)) },
+                                modifier = Modifier.weight(1f),
+                                fillWidth = true
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(28.dp)) }
     }
 }
+
+@Composable
+private fun LibraryRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    count: String?,
+    onClick: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    Column {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(horizontal = 20.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                icon, null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(25.dp)
+            )
+            Spacer(Modifier.width(16.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f)
+            )
+            if (count != null) {
+                Text(
+                    count,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Icon(
+                Icons.Filled.ChevronRight, "Open $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        Box(
+            Modifier.fillMaxWidth().padding(start = 66.dp, end = 20.dp)
+                .height(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant)
+        )
+    }
+}
+
+private val ALBUM_SORT_OPTIONS = listOf(
+    "alphabeticalByName" to "Name",
+    "alphabeticalByArtist" to "Artist",
+    "recent" to "Recently added",
+    "newest" to "Newest releases",
+    "frequent" to "Most played",
+    "random" to "Random",
+    "starred" to "Loved"
+)
+
+private fun albumSortLabel(sort: String): String =
+    ALBUM_SORT_OPTIONS.firstOrNull { it.first == sort }?.second ?: "Name"

@@ -35,12 +35,33 @@ interface SubsonicApi {
     @GET("rest/getPlaylist.view")
     suspend fun getPlaylist(@Query("id") id: String): SubsonicResponse
 
+    /** Create a playlist from song ids (repeated songId params). */
+    @GET("rest/createPlaylist.view")
+    suspend fun createPlaylist(
+        @Query("name") name: String,
+        @Query("songId") songIds: List<String>
+    ): SubsonicResponse
+
+    @GET("rest/updatePlaylist.view")
+    suspend fun updatePlaylist(
+        @Query("playlistId") playlistId: String,
+        @Query("name") name: String? = null,
+        @Query("songIdToAdd") songIdToAdd: List<String>? = null,
+        @Query("songIndexToRemove") songIndexToRemove: List<Int>? = null
+    ): SubsonicResponse
+
+    @GET("rest/deletePlaylist.view")
+    suspend fun deletePlaylist(@Query("id") id: String): SubsonicResponse
+
     @GET("rest/search3.view")
     suspend fun search3(
         @Query("query") query: String,
         @Query("artistCount") artistCount: Int = 8,
         @Query("albumCount") albumCount: Int = 8,
-        @Query("songCount") songCount: Int = 25
+        @Query("songCount") songCount: Int = 25,
+        @Query("artistOffset") artistOffset: Int = 0,
+        @Query("albumOffset") albumOffset: Int = 0,
+        @Query("songOffset") songOffset: Int = 0
     ): SubsonicResponse
 
     @GET("rest/getRandomSongs.view")
@@ -110,6 +131,23 @@ interface SubsonicApi {
 
     @GET("rest/getPlayQueue.view")
     suspend fun getPlayQueue(): SubsonicResponse
+
+    @GET("rest/setRating.view")
+    suspend fun setRating(
+        @Query("id") id: String,
+        @Query("rating") rating: Int
+    ): SubsonicResponse
+
+    /** OpenSubsonic extension probe (sonicSimilarity etc.). */
+    @GET("rest/getOpenSubsonicExtensions.view")
+    suspend fun getOpenSubsonicExtensions(): SubsonicResponse
+
+    /** OpenSubsonic sonicSimilarity extension (Navidrome + AudioMuse-AI). */
+    @GET("rest/getSonicSimilarTracks.view")
+    suspend fun getSonicSimilarTracks(
+        @Query("id") id: String,
+        @Query("count") count: Int = 50
+    ): SubsonicResponse
 
     @GET("rest/savePlayQueue.view")
     suspend fun savePlayQueue(

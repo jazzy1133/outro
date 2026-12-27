@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App theme: stock Material base, but the window background is the
+         brand purple so the Android 12+ system splash and the first
+         frames before Compose draws never flash white. -->
+    <style name="Theme.Outro" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#100A31</item>
+    </style>
+</resources>

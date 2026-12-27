@@ -13,8 +13,9 @@ android {
         applicationId = "com.opus.music"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.1.0"
+        // Keep in sync with scripts/manual_build.sh (single version truth).
+        versionCode = 38
+        versionName = "1.4.8-test2"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -41,7 +42,7 @@ kotlin {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    val composeBom = platform("androidx.compose:compose-bom:2024.10.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 

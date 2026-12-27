@@ -32,8 +32,19 @@ data class Payload(
     val similarSongs2: SimilarSongs2? = null,
     val songsByGenre: SongsByGenre? = null,
     val genres: Genres? = null,
-    val playQueue: PlayQueueState? = null
+    val playQueue: PlayQueueState? = null,
+    val openSubsonicExtensions: List<OpenSubsonicExtension> = emptyList(),
+    val sonicSimilarTracks: SonicSimilarTracks? = null
 )
+
+@Serializable
+data class OpenSubsonicExtension(
+    val name: String = "",
+    val versions: List<Int> = emptyList()
+)
+
+@Serializable
+data class SonicSimilarTracks(val song: List<Song> = emptyList())
 
 @Serializable
 data class SubsonicError(val code: Int = 0, val message: String = "")
@@ -45,11 +56,13 @@ data class ArtistsContainer(val index: List<ArtistIndex> = emptyList())
 data class ArtistIndex(val name: String = "", val artist: List<Artist> = emptyList())
 
 @Serializable
+@androidx.compose.runtime.Immutable
 data class Artist(
     val id: String = "",
     val name: String = "",
     val albumCount: Int = 0,
-    val coverArt: String? = null
+    val coverArt: String? = null,
+    val starred: String? = null
 )
 
 @Serializable
@@ -57,10 +70,13 @@ data class ArtistDetail(
     val id: String = "",
     val name: String = "",
     val albumCount: Int = 0,
-    val album: List<Album> = emptyList()
+    val album: List<Album> = emptyList(),
+    val starred: String? = null,
+    val coverArt: String? = null
 )
 
 @Serializable
+@androidx.compose.runtime.Immutable
 data class Album(
     val id: String = "",
     val name: String = "",
@@ -70,7 +86,8 @@ data class Album(
     val songCount: Int = 0,
     val duration: Int = 0,
     val year: Int? = null,
-    val genre: String? = null
+    val genre: String? = null,
+    val starred: String? = null
 )
 
 @Serializable
@@ -84,10 +101,22 @@ data class AlbumDetail(
     val duration: Int = 0,
     val year: Int? = null,
     val genre: String? = null,
-    val song: List<Song> = emptyList()
+    val song: List<Song> = emptyList(),
+    val starred: String? = null
+)
+
+/** OpenSubsonic ReplayGain payload (all fields optional in practice). */
+@Serializable
+@androidx.compose.runtime.Immutable
+data class ReplayGainInfo(
+    val trackGain: Double? = null,
+    val albumGain: Double? = null,
+    val trackPeak: Double? = null,
+    val albumPeak: Double? = null
 )
 
 @Serializable
+@androidx.compose.runtime.Immutable
 data class Song(
     val id: String = "",
     val title: String = "",
@@ -104,7 +133,14 @@ data class Song(
     val suffix: String? = null,
     val contentType: String? = null,
     val playCount: Long = 0,
-    val starred: String? = null
+    val starred: String? = null,
+    // OpenSubsonic extras (null on servers that don't send them): the
+    // quality badge shows only what's actually here, and ReplayGain
+    // stays a no-op without data.
+    val sampleRate: Int? = null,
+    val bitDepth: Int? = null,
+    val replayGain: ReplayGainInfo? = null,
+    val userRating: Int? = null
 )
 
 @Serializable
@@ -114,12 +150,15 @@ data class AlbumListContainer(val album: List<Album> = emptyList())
 data class PlaylistsContainer(val playlist: List<Playlist> = emptyList())
 
 @Serializable
+@androidx.compose.runtime.Immutable
 data class Playlist(
     val id: String = "",
     val name: String = "",
     val songCount: Int = 0,
     val duration: Int = 0,
-    val coverArt: String? = null
+    val coverArt: String? = null,
+    val changed: String? = null,
+    val created: String? = null
 )
 
 @Serializable

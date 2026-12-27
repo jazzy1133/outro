@@ -11,6 +11,15 @@
     android:paddingTop="8dp"
     android:paddingBottom="8dp">
 
+    <ImageView
+        android:id="@+id/widget_art"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_marginEnd="10dp"
+        android:contentDescription="Album artwork"
+        android:scaleType="centerCrop"
+        android:src="@drawable/ic_widget_note" />
+
     <LinearLayout
         android:id="@+id/widget_text"
         android:layout_width="0dp"
@@ -39,6 +48,14 @@
             android:textColor="#B3FFFFFF"
             android:textSize="12sp" />
     </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/widget_favorite"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Favorite"
+        android:src="@drawable/ic_widget_heart_border" />
 
     <ImageButton
         android:id="@+id/widget_prev"

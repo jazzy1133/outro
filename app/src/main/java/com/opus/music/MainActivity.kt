@@ -17,6 +17,22 @@ import com.opus.music.ui.theme.ThemeController
 
 class MainActivity : ComponentActivity() {
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        try {
+            com.opus.music.ui.AppRouter.request(
+                intent.getStringExtra(com.opus.music.ui.AppRouter.EXTRA_DESTINATION)
+            )
+        } catch (_: Exception) { }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Persist the JankStats session summary (no-op unless enabled).
+        try { com.opus.music.ui.JankStatsTracker.stopAndSave(this) } catch (_: Exception) { }
+    }
+
     /**
      * While casting, the hardware volume buttons drive the SPEAKER's
      * volume (via CastManager), not the phone's. Consumed here so the
@@ -53,6 +69,11 @@ class MainActivity : ComponentActivity() {
             java.io.File(logDir, "started.log").writeText("onCreate reached")
         } catch (_: Exception) {}
         super.onCreate(savedInstanceState)
+        try {
+            com.opus.music.ui.AppRouter.request(
+                intent?.getStringExtra(com.opus.music.ui.AppRouter.EXTRA_DESTINATION)
+            )
+        } catch (_: Exception) { }
         // Initialize app singletons here (no custom Application class).
         // Everything is wrapped so a failure shows an error, never a silent crash.
         try {
@@ -92,6 +113,8 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
         // (Smart Offline Mix auto-sync is triggered from Nav() once the
         // session is restored, so it never races the login.)
+        // JankStats frame tracking behind its settings flag (Phase C3).
+        try { com.opus.music.ui.JankStatsTracker.startIfEnabled(this) } catch (_: Exception) { }
         try {
             setContent {
                 val themeMode by ThemeController.mode.collectAsState()

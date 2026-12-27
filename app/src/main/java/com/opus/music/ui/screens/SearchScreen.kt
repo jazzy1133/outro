@@ -9,17 +9,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -42,6 +55,13 @@ import com.opus.music.ui.vm.SearchViewModel
 @Composable
 fun SearchScreen(nav: NavController) {
     val vm: SearchViewModel = viewModel()
+    var recents by remember { mutableStateOf(Graph.settings.getRecentSearches()) }
+    LaunchedEffect(vm.results, vm.query) {
+        if (vm.results is LoadState.Ok && vm.query.trim().length >= 2) {
+            kotlinx.coroutines.delay(800)
+            Graph.settings.addRecentSearch(vm.query); recents = Graph.settings.getRecentSearches()
+        }
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Search", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.headlineSmall) }) }
@@ -53,22 +73,99 @@ fun SearchScreen(nav: NavController) {
                 label = "Search",
                 placeholder = "Artists, albums, songs...",
                 singleLine = true,
+                trailingContent = if (vm.query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { vm.onQueryChange("") }) {
+                            Icon(Icons.Filled.Clear, "Clear search")
+                        }
+                    }
+                } else null,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             )
 
             when (val r = vm.results) {
-                null -> EmptyBox("Search your whole music library.")
+                null -> {
+                    if (recents.isEmpty()) EmptyBox("Search your whole music library.")
+                    else Column(Modifier.padding(horizontal = 16.dp)) {
+                        SectionHeader("Recent searches", actionLabel = "Clear", onAction = {
+                            Graph.settings.clearRecentSearches(); recents = emptyList()
+                        })
+                        recents.forEach { q ->
+                            Row(Modifier.fillMaxWidth().clickable { vm.onQueryChange(q) }
+                                .padding(vertical = 12.dp)) {
+                                Text(q, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                }
                 is LoadState.Loading -> LoadingBox()
-                is LoadState.Err -> ErrorBox(r.message) { vm.onQueryChange(vm.query) }
+                is LoadState.Err -> {
+                    // Offline fallback (F7): downloaded matches still show.
+                    if (vm.offlineMatches.isEmpty()) {
+                        ErrorBox(r.message) { vm.onQueryChange(vm.query) }
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            item {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    Text(
+                                        "Couldn't reach your server — showing downloads.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(onClick = { vm.onQueryChange(vm.query) }) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                            item { SectionHeader("Offline") }
+                            itemsIndexed(vm.offlineMatches, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "song" }) { _, song ->
+                                SongRow(
+                                    song = song,
+                                    onClick = {
+                                        PlayerManager.playSongs(
+                                            vm.offlineMatches,
+                                            vm.offlineMatches.indexOf(song),
+                                            Graph.downloads
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
                 is LoadState.Ok -> {
                     val res = r.data
                     if (res.artist.isEmpty() && res.album.isEmpty() && res.song.isEmpty()) {
-                        EmptyBox("No results for \"${vm.query}".trim() + "\"")
+                        if (vm.offlineMatches.isEmpty()) {
+                            EmptyBox("No results for \"${vm.query}".trim() + "\"")
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                item { SectionHeader("Offline") }
+                                itemsIndexed(vm.offlineMatches, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "song" }) { _, song ->
+                                    SongRow(
+                                        song = song,
+                                        onClick = {
+                                            PlayerManager.playSongs(
+                                                vm.offlineMatches,
+                                                vm.offlineMatches.indexOf(song),
+                                                Graph.downloads
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         LazyColumn(Modifier.fillMaxSize()) {
                             if (res.song.isNotEmpty()) {
-                                item { SectionHeader("Songs") }
-                                items(res.song) { song ->
+                                item {
+                                    SectionHeader(
+                                        "Songs",
+                                        actionLabel = if (res.song.size >= 25) "See all" else null,
+                                        onAction = { vm.seeAll("songs") }
+                                    )
+                                }
+                                itemsIndexed(res.song, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "song" }) { _, song ->
                                     SongRow(
                                         song = song,
                                         onClick = { PlayerManager.playSongs(res.song, res.song.indexOf(song), Graph.downloads) },
@@ -78,21 +175,33 @@ fun SearchScreen(nav: NavController) {
                                 }
                             }
                             if (res.album.isNotEmpty()) {
-                                item { SectionHeader("Albums") }
+                                item {
+                                    SectionHeader(
+                                        "Albums",
+                                        actionLabel = if (res.album.size >= 8) "See all" else null,
+                                        onAction = { vm.seeAll("albums") }
+                                    )
+                                }
                                 item {
                                     LazyRow(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        items(res.album) { album ->
+                                        itemsIndexed(res.album, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "album" }) { _, album ->
                                             AlbumCard(album, onClick = { nav.navigate(Routes.album(album.id)) })
                                         }
                                     }
                                 }
                             }
                             if (res.artist.isNotEmpty()) {
-                                item { SectionHeader("Artists") }
-                                items(res.artist) { artist ->
+                                item {
+                                    SectionHeader(
+                                        "Artists",
+                                        actionLabel = if (res.artist.size >= 8) "See all" else null,
+                                        onAction = { vm.seeAll("artists") }
+                                    )
+                                }
+                                itemsIndexed(res.artist, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "artist" }) { _, artist ->
                                     ArtistRow(artist) { nav.navigate(Routes.artist(artist.id)) }
                                 }
                             }

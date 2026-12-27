@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Category
@@ -127,7 +128,7 @@ fun GenresScreen(nav: NavController) {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         item { Spacer(Modifier.height(4.dp)) }
-                        items(genres, key = { it.name }) { g ->
+                        itemsIndexed(genres, key = { i, it -> "$i-${it.name}" }, contentType = { _, _ -> "genre" }) { _, g ->
                             Card(
                                 modifier = Modifier.fillMaxWidth()
                                     .clickable { selected = g },
@@ -167,7 +168,7 @@ fun GenresScreen(nav: NavController) {
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                    items(songs, key = { it.id }) { song ->
+                    itemsIndexed(songs, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "song" }) { _, song ->
                         SongRow(
                             song = song,
                             onClick = {

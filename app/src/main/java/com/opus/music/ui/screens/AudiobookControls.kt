@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +42,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun AudiobookControls(song: Song, modifier: Modifier = Modifier) {
-    val speed by PlayerManager.playbackSpeed.collectAsState()
+    val speed by PlayerManager.playbackSpeed.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var showBookmarkDialog by remember { mutableStateOf(false) }
     var bookmarkComment by remember { mutableStateOf("") }

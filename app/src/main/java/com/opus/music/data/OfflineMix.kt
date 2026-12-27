@@ -84,14 +84,14 @@ object OfflineMix {
                 val mix = OfflineMixSelector.selectMix(withStarred, starredIds, downloadedIds, maxSize)
                 var done = 0
                 val client = Session.client ?: return@withContext SyncResult(0, 0, "not logged in")
-                val bitrate = try { settings.getStreamBitrate() } catch (_: Exception) { 0 }
+                val bitrate = try { settings.getDownloadBitrate() } catch (_: Exception) { 0 }
                 for (m in mix) {
                     try {
                         val song = Song(
                             id = m.id, title = m.title, artist = m.artist, album = m.album,
                             coverArt = m.coverArt, duration = m.duration, suffix = m.suffix
                         )
-                        Graph.downloads.download(song, client.streamUrl(song.id, bitrate))
+                        Graph.downloads.download(song, client.streamUrl(song.id, bitrate), auto = true, capBytes = settings.autoDownloadCapBytes())
                         done++
                     } catch (_: Exception) {
                         // Keep going; one bad file shouldn't kill the mix.

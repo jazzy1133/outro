@@ -25,4 +25,10 @@
 
 
 
+    <string name="shortcut_search_short">Search</string>
+    <string name="shortcut_search_long">Search your library</string>
+    <string name="shortcut_mixes_short">Mixes</string>
+    <string name="shortcut_mixes_long">Open your mixes</string>
+    <string name="shortcut_downloads_short">Offline</string>
+    <string name="shortcut_downloads_long">Open downloaded songs</string>
 </resources>

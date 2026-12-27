@@ -1,7 +1,10 @@
 package com.opus.music.ui.theme
 
 import android.os.Build
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -11,9 +14,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+object Dimens { val gutter = 20.dp; val cardPad = 16.dp }
 // Outro: deep midnight violet + warm brass accent (dark) / clean paper white + brass (light).
 val Brass = Color(0xFFE8B04B)
 val BrassDim = Color(0xFFB9832F)
@@ -49,8 +55,29 @@ private val OpusDarkColors = darkColorScheme(
     surfaceVariant = MidnightCard,
     onSurfaceVariant = TextSecondary,
     surfaceContainerHigh = MidnightElevated,
+    surfaceContainerLowest = Color(0xFF09070F),
+    surfaceContainerLow = MidnightSurface,
+    surfaceContainer = MidnightCard,
+    surfaceContainerHighest = Color(0xFF2C2240),
+    surfaceDim = Midnight,
+    surfaceBright = Color(0xFF2C2240),
+    secondaryContainer = Color(0xFF2A2145),
+    onSecondaryContainer = Violet,
+    tertiary = Color(0xFF7FD1C0),
+    onTertiary = Color(0xFF06231D),
+    tertiaryContainer = Color(0xFF123A33),
+    onTertiaryContainer = Color(0xFFBFEFE3),
     outline = Color(0xFF3A3247),
-    error = Color(0xFFFF8A80)
+    outlineVariant = Color(0xFF2A2338),
+    inverseSurface = TextPrimary,
+    inverseOnSurface = Midnight,
+    inversePrimary = BrassDim,
+    scrim = Color.Black,
+    surfaceTint = MidnightCard,
+    error = Color(0xFFFF8A80),
+    onError = Color(0xFF3A0A06),
+    errorContainer = Color(0xFF4A1710),
+    onErrorContainer = Color(0xFFFFDAD3)
 )
 
 private val OpusLightColors = lightColorScheme(
@@ -67,20 +94,64 @@ private val OpusLightColors = lightColorScheme(
     surfaceVariant = PaperCard,
     onSurfaceVariant = InkSecondary,
     surfaceContainerHigh = PaperElevated,
+    surfaceContainerLowest = Paper,
+    surfaceContainerLow = PaperSurface,
+    surfaceContainer = PaperCard,
+    surfaceContainerHighest = Color(0xFFE2D8C2),
+    surfaceDim = PaperCard,
+    surfaceBright = Paper,
+    secondaryContainer = Color(0xFFE4DEF7),
+    onSecondaryContainer = VioletDeep,
+    tertiary = Color(0xFF1E6B5E),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFCDEEE5),
+    onTertiaryContainer = Color(0xFF07332B),
     outline = Color(0xFFD9D0BD),
-    error = Color(0xFFBA1A1A)
+    outlineVariant = Color(0xFFE8E0CC),
+    inverseSurface = InkPrimary,
+    inverseOnSurface = Paper,
+    inversePrimary = Brass,
+    scrim = Color.Black,
+    surfaceTint = PaperCard,
+    error = Color(0xFFBA1A1A),
+    onError = Color.White,
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B)
 )
 
-private fun opusTypography(secondaryText: Color) = Typography(
-    headlineLarge = TextStyle(fontWeight = FontWeight.Bold, fontSize = 30.sp, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontWeight = FontWeight.Bold, fontSize = 24.sp),
-    headlineSmall = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp),
-    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 18.sp),
-    titleMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 16.sp),
-    bodyLarge = TextStyle(fontSize = 16.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, color = secondaryText),
-    labelLarge = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp)
+// Plus Jakarta Sans (OFL 1.1, licence in docs/plus-jakarta-sans-OFL.txt).
+// No Gurmukhi coverage: Punjabi script falls back to Android's built-in
+// Noto Sans Gurmukhi exactly as with Roboto.
+// Resolved by name: the manual build compiles Kotlin before aapt2
+// generates R.java, so app code cannot reference R.font.* directly.
+private fun jakartaFamily(context: android.content.Context): FontFamily {
+    fun id(name: String) =
+        context.resources.getIdentifier(name, "font", context.packageName)
+    return FontFamily(
+        Font(id("plus_jakarta_sans_regular"), FontWeight.Normal),
+        Font(id("plus_jakarta_sans_medium"), FontWeight.Medium),
+        Font(id("plus_jakarta_sans_semibold"), FontWeight.SemiBold),
+        Font(id("plus_jakarta_sans_bold"), FontWeight.Bold),
+        Font(id("plus_jakarta_sans_extrabold"), FontWeight.ExtraBold)
+    )
+}
+
+private fun opusTypography(jakarta: FontFamily) = Typography(
+    headlineLarge = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = (-0.6).sp),
+    headlineMedium = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = (-0.4).sp),
+    headlineSmall = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.3).sp),
+    titleLarge = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 26.sp),
+    titleMedium = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 24.sp),
+    titleSmall = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
+    bodyLarge = TextStyle(fontFamily = jakarta, fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = TextStyle(fontFamily = jakarta, fontSize = 14.sp, lineHeight = 20.sp),
+    // No baked colour (P1): bodySmall inherits the surface's content
+    // colour, so it stays right on coloured/dynamic surfaces. Call
+    // sites that want secondary text set onSurfaceVariant explicitly.
+    bodySmall = TextStyle(fontFamily = jakarta, fontSize = 12.sp, lineHeight = 16.sp),
+    labelLarge = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp),
+    labelSmall = TextStyle(fontFamily = jakarta, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp)
 )
 
 @Composable
@@ -89,10 +160,9 @@ fun OpusTheme(
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    // bodySmall carries the "secondary text" tint; keep it theme-aware so the
-    // dark theme looks exactly as before while light stays readable.
-    val typography = androidx.compose.runtime.remember(darkTheme) {
-        opusTypography(if (darkTheme) TextSecondary else InkSecondary)
+    val appContext = LocalContext.current.applicationContext
+    val typography = androidx.compose.runtime.remember {
+        opusTypography(jakartaFamily(appContext))
     }
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -105,6 +175,11 @@ fun OpusTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = typography,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(8.dp),
+            medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
+            extraLarge = RoundedCornerShape(24.dp)
+        ),
         content = content
     )
 }

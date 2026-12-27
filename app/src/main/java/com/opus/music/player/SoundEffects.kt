@@ -1,6 +1,5 @@
 package com.opus.music.player
 
-import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
 import androidx.media3.exoplayer.ExoPlayer
 
@@ -84,7 +83,7 @@ class VolumeBoostController {
  */
 class CompressorController {
 
-    private var dp: DynamicsProcessing? = null
+    private var dp: Any? = null // DynamicsProcessing, API28+ only (S10)
     private var sessionId: Int = 0
     private var player: ExoPlayer? = null
     var preset: Int = PRESET_OFF
@@ -111,6 +110,7 @@ class CompressorController {
         } catch (_: Exception) {
             0
         }
+        if (android.os.Build.VERSION.SDK_INT < 28) { releaseFx(); return }
         if (sid == 0 || preset == PRESET_OFF) {
             releaseFx()
             return
@@ -118,12 +118,9 @@ class CompressorController {
         if (dp != null && sid == sessionId) return
         releaseFx()
         try {
-            val cfg = buildConfig(preset)
-            val effect = DynamicsProcessing(0, sid, cfg)
-            effect.enabled = true
-            dp = effect
+            dp = CompressorApi28.create(sid, preset)
             sessionId = sid
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             dp = null
             sessionId = 0
         }
@@ -136,54 +133,39 @@ class CompressorController {
     }
 
     private fun releaseFx() {
-        try {
-            dp?.release()
-        } catch (_: Exception) {
-        }
+        try { if (android.os.Build.VERSION.SDK_INT >= 28) CompressorApi28.release(dp) } catch (_: Throwable) {}
         dp = null
         sessionId = 0
     }
-
-    private fun buildConfig(preset: Int): DynamicsProcessing.Config {
-        // (attackMs, releaseMs, ratio, thresholdDb, makeupDb)
-        val (attack, release, ratio, threshold, makeup) = when (preset) {
-            PRESET_FIRM -> floatArrayOf(3f, 80f, 4f, -18f, 4f)
-            else -> floatArrayOf(10f, 120f, 2f, -24f, 2f) // PRESET_GENTLE
-        }
-        val cutoffs = floatArrayOf(250f, 2000f, 20000f)
-        val mbc = DynamicsProcessing.Mbc(true, true, 3)
-        for (i in 0 until 3) {
-            mbc.setBand(
-                i,
-                DynamicsProcessing.MbcBand(
-                    true,
-                    attack,
-                    release,
-                    ratio,
-                    threshold,
-                    12f,   // knee width dB
-                    -90f,  // noise gate threshold dB (effectively off)
-                    1f,    // expander ratio (off)
-                    0f,    // pre gain dB
-                    makeup,
-                    cutoffs[i]
-                )
-            )
-        }
-        return DynamicsProcessing.Config.Builder(
-            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-            2,        // channel count
-            false, 0, // pre-EQ
-            true, 3,  // multi-band compressor, 3 bands
-            false, 0, // post-EQ
-            false     // limiter
-        ).setMbcAllChannelsTo(mbc).build()
-    }
-
     companion object {
         const val PRESET_OFF = 0
         const val PRESET_GENTLE = 1
         const val PRESET_FIRM = 2
         val PRESET_NAMES = listOf("Off", "Gentle", "Firm")
     }
+}
+
+/** Isolated so API 26/27 never load DynamicsProcessing (added API 28). Only called when SDK>=28. */
+@androidx.annotation.RequiresApi(28)
+private object CompressorApi28 {
+    fun create(sid: Int, preset: Int): Any {
+        val (attack, release, ratio, threshold, makeup) = when (preset) {
+            CompressorController.PRESET_FIRM -> floatArrayOf(3f, 80f, 4f, -18f, 4f)
+            else -> floatArrayOf(10f, 120f, 2f, -24f, 2f)
+        }
+        val cutoffs = floatArrayOf(250f, 2000f, 20000f)
+        val mbc = android.media.audiofx.DynamicsProcessing.Mbc(true, true, 3)
+        for (i in 0 until 3) {
+            mbc.setBand(i, android.media.audiofx.DynamicsProcessing.MbcBand(
+                true, attack, release, ratio, threshold, 12f, -90f, 1f, 0f, makeup, cutoffs[i]))
+        }
+        val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
+            android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+            2, false, 0, true, 3, false, 0, false
+        ).setMbcAllChannelsTo(mbc).build()
+        val effect = android.media.audiofx.DynamicsProcessing(0, sid, cfg)
+        effect.enabled = true
+        return effect
+    }
+    fun release(dp: Any?) { try { (dp as? android.media.audiofx.DynamicsProcessing)?.release() } catch (_: Throwable) {} }
 }

@@ -45,7 +45,7 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
     }
 
     // ------------------------------------------------------------------
-    // Discovery via NsdManager (_raop._tcp)
+    // Discovery via NsdManager (_raop._tcp + _airplay._tcp, merged)
     // ------------------------------------------------------------------
 
     override fun discover(timeoutMs: Int): List<SpeakerDevice> {
@@ -54,11 +54,15 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
         } catch (e: Exception) {
             return emptyList()
         }
-        val found = mutableMapOf<String, AirPlaySpeaker>()
-        val foundLock = Any()
+        // Raw entries from BOTH service types, keyed by endpoint; the two
+        // advertisements of one physical device are merged afterwards
+        // (see mergeAirPlayServices) so a split-port receiver (Kodi /
+        // LibreELEC) keeps its distinct RAOP port for the failover.
+        val raw = mutableMapOf<String, com.opus.music.cast.RawAirPlayService>()
+        val rawLock = Any()
         val done = CountDownLatch(1)
 
-        val discoveryListener = object : NsdManager.DiscoveryListener {
+        fun makeListener(isRaop: Boolean) = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -72,7 +76,7 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
                         override fun onServiceResolved(si: NsdServiceInfo) {
                             val rawName = si.serviceName ?: return
                             // RAOP names look like "<device-id>@<name>".
-                            val name = rawName.substringAfter("@", rawName).trim()
+                            val name = com.opus.music.cast.cleanAirPlayName(rawName)
                                 .ifEmpty { rawName }
                             val hostAddr = si.host?.hostAddress ?: return
                             // TXT record tells us the receiver flavour: et=5 is
@@ -86,14 +90,15 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
                                     "et=${txt["et"]} am=${txt["am"]} pw=${txt["pw"]} " +
                                     "md=${txt["md"]} vn=${txt["vn"]}",
                             )
-                            val sp = AirPlaySpeaker(
-                                id = "raop:$rawName",
+                            val svc = com.opus.music.cast.RawAirPlayService(
+                                rawName = rawName,
                                 name = name,
                                 host = hostAddr,
                                 port = si.port,
                                 et = txt["et"],
+                                isRaopService = isRaop,
                             )
-                            synchronized(foundLock) { found[sp.id] = sp }
+                            synchronized(rawLock) { raw["$hostAddr:${si.port}"] = svc }
                         }
                     })
                 } catch (_: Exception) {
@@ -102,25 +107,35 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
             override fun onServiceLost(service: NsdServiceInfo) {}
         }
 
-        try {
-            nsd.discoverServices("_raop._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
-        } catch (e: Exception) {
-            return emptyList()
+        // NSD requires a separate listener instance per service type.
+        val listeners = listOf(makeListener(isRaop = true), makeListener(isRaop = false))
+        val types = listOf("_raop._tcp.", "_airplay._tcp.")
+        var started = 0
+        for ((type, listener) in types.zip(listeners)) {
+            try {
+                nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+                started++
+            } catch (_: Exception) {
+            }
         }
+        if (started == 0) return emptyList()
         try {
             done.await(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
         }
-        try {
-            nsd.stopServiceDiscovery(discoveryListener)
-        } catch (_: Exception) {
+        for (listener in listeners) {
+            try {
+                nsd.stopServiceDiscovery(listener)
+            } catch (_: Exception) {
+            }
         }
         // Give in-flight resolutions a beat to land.
         try {
             Thread.sleep(600)
         } catch (_: InterruptedException) {
         }
-        synchronized(foundLock) { return found.values.toList() }
+        val rawList = synchronized(rawLock) { raw.values.toList() }
+        return com.opus.music.cast.mergeAirPlayServices(rawList)
     }
 
     // ------------------------------------------------------------------
@@ -160,31 +175,59 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
             // FairPlay keys, which we don't have. Offering an unadvertised
             // mode gets the ANNOUNCE rejected (seen as RTSP 406 on a
             // HomePod mini advertising et=0,3,5).
-            val etVals = sp.et?.split(',')?.map { it.trim() }?.toSet() ?: emptySet()
-            val encryptAudio = when {
-                "1" in etVals -> true
-                "0" in etVals -> false
-                else -> throw IOException(
-                    "Speaker requires FairPlay encryption (et=${sp.et}); not supported",
+            //
+            // Port + et come from the RAOP service when discovery found a
+            // split-service device (Airvia 1.2.4 port): a Kodi/LibreELEC
+            // receiver runs RAOP on a different port than AirPlay, and its
+            // RAOP TXT carries the et that matters here. Advertised modes
+            // are attempted in order (RSA first, then clear) like Airvia;
+            // an unknown et tries RSA then clear; FairPlay-only (3/5 with
+            // neither 0 nor 1) is rejected up front as before.
+            val targetPort = sp.raopPort ?: sp.port
+            if (targetPort != sp.port) {
+                RaopLogger.log(
+                    "split-service speaker: RAOP target port $targetPort (AirPlay port ${sp.port})",
                 )
             }
-            RaopLogger.log(
-                "crypto mode: " +
-                    if (encryptAudio) "RSA (et=1 advertised)"
-                    else "CLEAR (no et=1; et=${sp.et})",
-            )
-            val connection = RaopConnection(sp.host, sp.port, localIp(), encryptAudio)
-            val pipeline = RaopPcmPipeline(url)
-            try {
-                connection.connect() // throws on handshake failure
-            } catch (e: Exception) {
-                RaopLogger.log("connect FAILED: ${e.message}")
-                try {
-                    connection.teardown()
-                } catch (_: Exception) {
+            val etSource = sp.raopEt ?: sp.et
+            val etVals = etSource?.split(',')?.map { it.trim() }?.toSet() ?: emptySet()
+            val candidates: List<Boolean> = buildList {
+                if ("1" in etVals) add(true)
+                if ("0" in etVals) add(false)
+                if (isEmpty()) {
+                    if (etVals.isEmpty()) {
+                        add(true); add(false)
+                    } else {
+                        throw IOException(
+                            "Speaker requires FairPlay encryption (et=$etSource); not supported",
+                        )
+                    }
                 }
-                throw e
             }
+            val pipeline = RaopPcmPipeline(url)
+            var established: RaopConnection? = null
+            var lastError: Exception? = null
+            for (encryptAudio in candidates) {
+                RaopLogger.log(
+                    "crypto mode: " +
+                        if (encryptAudio) "RSA (et=1 advertised)"
+                        else "CLEAR (no et=1; et=$etSource)",
+                )
+                val conn = RaopConnection(sp.host, targetPort, localIp(), encryptAudio)
+                try {
+                    conn.connect() // throws on handshake failure
+                    established = conn
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    RaopLogger.log("connect FAILED (${if (encryptAudio) "RSA" else "CLEAR"}): ${e.message}")
+                    try {
+                        conn.teardown()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            val connection = established ?: throw lastError ?: IOException("RAOP connect failed")
             pipeline.start()
             connection.pcmSource = pipelineSource(pipeline)
             connection.startSender()
@@ -231,7 +274,13 @@ class RaopTransport(private val appContext: Context) : UrlSpeakerTransport,
         }
     }
 
-    fun setVolume(percent: Int) {
+    /**
+     * Sender-side attenuation on the live connection (see
+     * RaopConnection.setVolume). The speaker's own volume is
+     * unknown, so currentVolume stays null (interface default) and
+     * CastManager seeds from the persisted per-device value.
+     */
+    override fun setVolume(device: SpeakerDevice, percent: Int) {
         synchronized(lock) { session?.connection?.setVolume(percent) }
     }
 

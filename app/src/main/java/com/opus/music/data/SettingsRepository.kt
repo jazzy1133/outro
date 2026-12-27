@@ -25,6 +25,7 @@ class SettingsRepository(private val context: Context) {
         val p = context.getSharedPreferences("opus_prefs", Context.MODE_PRIVATE)
         _config.value = load(p)
         migrateAccounts(p)
+        migrateDefaults144(p)
         p
     }
 
@@ -66,9 +67,11 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    /** Logout: clear credentials only, keep theme/EQ/swipe/etc. (swarm S3). */
     suspend fun clear() {
         try {
-            prefs.edit().clear().commit()
+            prefs.edit().remove(KEY_ACCOUNTS).remove(KEY_ACTIVE_ACCOUNT)
+                .remove(KEY_URL).remove(KEY_USER).remove(KEY_PASS).commit()
         } catch (_: Exception) {}
         _config.value = null
         _accounts.value = emptyList()
@@ -131,7 +134,7 @@ class SettingsRepository(private val context: Context) {
     private fun migrateAccounts(p: SharedPreferences) {
         try {
             val raw = p.getString(KEY_ACCOUNTS, null)
-            if (raw != null) {
+            if (raw != null && parseAccounts(raw).isNotEmpty()) {
                 val list = parseAccounts(raw)
                 val activeId = p.getString(KEY_ACTIVE_ACCOUNT, null)
                 val active = list.firstOrNull { it.id == activeId } ?: list.firstOrNull()
@@ -139,6 +142,10 @@ class SettingsRepository(private val context: Context) {
                 _activeAccount.value = active
                 _config.value = active?.toConfig()
                 return
+            }
+            if (raw != null) {
+                // Corrupt/blank accounts_json: quarantine, fall through to legacy creds (S8).
+                try { p.edit().putString("accounts_json_bad", raw).remove(KEY_ACCOUNTS).apply() } catch (_: Exception) {}
             }
             val url = p.getString(KEY_URL, "").orEmpty().trim()
             val user = p.getString(KEY_USER, "").orEmpty().trim()
@@ -170,11 +177,13 @@ class SettingsRepository(private val context: Context) {
                         .put("pass", a.password)
                 )
             }
-            p.edit()
+            val ok = p.edit()
                 .putString(KEY_ACCOUNTS, arr.toString())
                 .putString(KEY_ACTIVE_ACCOUNT, activeId)
                 .commit()
+            if (!ok) return
         } catch (_: Exception) {
+            return
         }
         _accounts.value = list
         val active = list.firstOrNull { it.id == activeId } ?: list.firstOrNull()
@@ -182,6 +191,14 @@ class SettingsRepository(private val context: Context) {
         _config.value = active?.toConfig()
     }
 
+    /** Valid http/https URL with a host (S8 corrupt-URL crash loop guard). */
+    fun isValidServerUrl(url: String?): Boolean {
+            val u = url?.trim().orEmpty(); if (u.isEmpty()) return false
+            return try {
+                val uri = java.net.URI(u)
+                (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+            } catch (_: Exception) { false }
+    }
     private fun parseAccounts(raw: String): List<Account> {
         val out = ArrayList<Account>()
         try {
@@ -190,6 +207,8 @@ class SettingsRepository(private val context: Context) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("id")
                 if (id.isEmpty()) continue
+                val u = o.optString("url").trim(); val usr = o.optString("user").trim()
+                if (!isValidServerUrl(u) || usr.isEmpty() || o.optString("pass").isEmpty()) continue
                 out.add(
                     Account(
                         id = id,
@@ -217,12 +236,19 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_CROSSFADE = "crossfade_sec" // 0 = off
         private const val KEY_SLEEP_FADE = "sleep_fade_min"
         private const val KEY_SLEEP_EOT = "sleep_end_of_track"
+        private const val KEY_AUTO_DOWNLOAD = "auto_download_played"
         private const val KEY_MIX_ENABLED = "offline_mix_enabled"
         private const val KEY_MIX_SIZE = "offline_mix_size" // -1 = unlimited
         private const val KEY_MIX_WIFI = "offline_mix_wifi_only"
         private const val KEY_THEME = "app_theme" // dark | light
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_PLAYER_LAYOUT = "player_layout" // classic | immersive
+        private const val KEY_REDUCE_MOTION = "reduce_motion"
+        private const val KEY_REPLAYGAIN_MODE = "replaygain_mode"
+        private const val KEY_JANK_STATS = "jank_stats"
+        private const val KEY_JANK_FRAMES = "jank_frames"
+        private const val KEY_JANK_JANK = "jank_jank"
+        private const val KEY_JANK_WORST = "jank_worst_ms"
         private const val KEY_ACCOUNTS = "accounts_json"
         private const val KEY_ACTIVE_ACCOUNT = "active_account_id"
         private const val KEY_EQ_ENABLED = "eq_enabled"
@@ -234,9 +260,56 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_COMPRESSOR = "compressor" // 0 off, 1 gentle, 2 firm
         private const val KEY_HEADPHONE_PROFILE = "headphone_profile" // profile name or ""
         private const val KEY_HEADPHONE_PREV_BANDS = "headphone_prev_bands" // csv millibels
+        private const val KEY_CAST_VOLUME_PREFIX = "cast_volume_" // + deviceId, 0..100
+        private const val KEY_AUTO_CAP_GB = "auto_download_cap_gb"
+        private const val KEY_AUTO_WIFI = "auto_download_wifi_only"
+        private const val KEY_UPDATE_AUTO = "update_auto_check"
+        private const val KEY_UPDATE_LAST = "update_last_check_ms"
+        private const val KEY_RECENT_SEARCHES = "recent_searches"
+        private const val KEY_DEFAULTS_144 = "defaults_144_migrated"
+        private const val KEY_DOWNLOAD_BITRATE = "download_bitrate" // 0 original
+        private const val KEY_KEEP_SIMILAR = "keep_playing_similar"
+        private const val KEY_PRECACHE = "precache_next"
+        private const val KEY_KEEP_FAVORITES = "keep_favorites_downloaded"
+        private const val KEY_ALBUM_SORT = "album_sort"
+        private const val KEY_HOME_ORDER = "home_rails_order"
+        private const val KEY_HOME_HIDDEN = "home_rails_hidden"
+        private const val KEY_PINNED_ALBUMS = "pinned_albums"
+        private const val KEY_PINNED_PLAYLISTS = "pinned_playlists"
+        private const val KEY_AUTOPLAY_MODE = "autoplay_mode" // similar|artist|library|silence
+        private const val KEY_PRECACHE_COUNT = "precache_count" // 2|5|15
+        private const val KEY_ARTIST_SORT = "artist_sort" // az|za
+        private const val KEY_PLAYLIST_SORT = "playlist_sort" // name|updated
+        private const val KEY_ALBUM_GRID = "album_grid_cols" // 2|3
+        private const val KEY_COVER_HINT = "cover_hint_seen"
+        private const val KEY_LONG_POS = "long_track_positions" // id=ms lines
 
         /** Offline mix size sentinel meaning "no cap": all mix candidates. */
         const val MIX_UNLIMITED = -1
+        val ALBUM_SORTS = listOf(
+            "alphabeticalByName", "alphabeticalByArtist", "recent",
+            "newest", "frequent", "random", "starred"
+        )
+    }
+
+    /**
+     * 1.4.4 defaults flip (useful features on by default +
+     * played-song auto-download on any network).
+     * Setters are only called from explicit toggles, so a key ABSENT from
+     * prefs means the user never chose — apply the new default to those
+     * keys only. A present key (deliberate on OR off) is respected.
+     * One-time, guarded by KEY_DEFAULTS_144.
+     */
+    private fun migrateDefaults144(p: SharedPreferences) {
+        try {
+            if (p.getBoolean(KEY_DEFAULTS_144, false)) return
+            val e = p.edit()
+            if (!p.contains(KEY_MIX_ENABLED)) e.putBoolean(KEY_MIX_ENABLED, true)
+            if (!p.contains(KEY_UPDATE_AUTO)) e.putBoolean(KEY_UPDATE_AUTO, true)
+            if (!p.contains(KEY_SLEEP_EOT)) e.putBoolean(KEY_SLEEP_EOT, true)
+            if (!p.contains(KEY_AUTO_WIFI)) e.putBoolean(KEY_AUTO_WIFI, false)
+            e.putBoolean(KEY_DEFAULTS_144, true).apply()
+        } catch (_: Exception) {}
     }
 
     // --- App preferences (not credentials) ---
@@ -298,7 +371,7 @@ class SettingsRepository(private val context: Context) {
 
     /** Overlap between tracks in seconds; 0 = off. */
     fun getCrossfadeSec(): Int = try {
-        prefs.getInt(KEY_CROSSFADE, 0)
+        prefs.getInt(KEY_CROSSFADE, 2)
     } catch (_: Exception) { 0 }
 
     fun setCrossfadeSec(sec: Int) {
@@ -321,8 +394,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     fun isSleepEndOfTrack(): Boolean = try {
-        prefs.getBoolean(KEY_SLEEP_EOT, false)
-    } catch (_: Exception) { false }
+        prefs.getBoolean(KEY_SLEEP_EOT, true)
+    } catch (_: Exception) { true }
 
     fun setSleepEndOfTrack(enabled: Boolean) {
         try {
@@ -332,9 +405,20 @@ class SettingsRepository(private val context: Context) {
 
     // --- Smart Offline Mix ---
 
+    /** Auto-download songs as they are played (default on). */
+    fun isAutoDownloadPlayedEnabled(): Boolean = try {
+        prefs.getBoolean(KEY_AUTO_DOWNLOAD, true)
+    } catch (_: Exception) { true }
+
+    fun setAutoDownloadPlayedEnabled(enabled: Boolean) {
+        try {
+            prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD, enabled).apply()
+        } catch (_: Exception) {}
+    }
+
     fun isOfflineMixEnabled(): Boolean = try {
-        prefs.getBoolean(KEY_MIX_ENABLED, false)
-    } catch (_: Exception) { false }
+        prefs.getBoolean(KEY_MIX_ENABLED, true)
+    } catch (_: Exception) { true }
 
     fun setOfflineMixEnabled(enabled: Boolean) {
         try {
@@ -405,6 +489,63 @@ class SettingsRepository(private val context: Context) {
             prefs.edit().putString(KEY_PLAYER_LAYOUT, if (v == "immersive") "immersive" else "classic").apply()
         } catch (_: Exception) {}
     }
+
+    /** Reduce motion: calms the splash, the player morph and the
+     * visualizer. The system animator setting also counts (see
+     * ui/Motion.kt); this pref is the in-app override. */
+    fun isReduceMotion(): Boolean = try {
+        prefs.getBoolean(KEY_REDUCE_MOTION, false)
+    } catch (_: Exception) { false }
+
+    fun setReduceMotion(v: Boolean) {
+        try { prefs.edit().putBoolean(KEY_REDUCE_MOTION, v).apply() } catch (_: Exception) {}
+    }
+
+    /** ReplayGain mode: off | track | album (Phase F1). */
+    fun getReplayGainMode(): String = try {
+        val v = prefs.getString(KEY_REPLAYGAIN_MODE, "track") ?: "track"
+        if (v == "off" || v == "album") v else "track"
+    } catch (_: Exception) { "track" }
+
+    fun setReplayGainMode(v: String) {
+        try {
+            prefs.edit().putString(
+                KEY_REPLAYGAIN_MODE,
+                if (v == "off" || v == "album") v else "track"
+            ).apply()
+        } catch (_: Exception) {}
+    }
+
+    /** JankStats frame tracking (Phase C3), off by default. */
+    fun isJankStatsEnabled(): Boolean = try {
+        prefs.getBoolean(KEY_JANK_STATS, false)
+    } catch (_: Exception) { false }
+
+    fun setJankStatsEnabled(v: Boolean) {
+        try { prefs.edit().putBoolean(KEY_JANK_STATS, v).apply() } catch (_: Exception) {}
+    }
+
+    fun saveJankSummary(frames: Long, jank: Long, worstMs: Long) {
+        try {
+            prefs.edit()
+                .putLong(KEY_JANK_FRAMES, frames)
+                .putLong(KEY_JANK_JANK, jank)
+                .putLong(KEY_JANK_WORST, worstMs)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    /** "12,340 frames · 2.1% jank · worst 84 ms" or null if never measured. */
+    fun jankSummaryText(): String? = try {
+        val f = prefs.getLong(KEY_JANK_FRAMES, 0)
+        if (f <= 0) null
+        else {
+            val j = prefs.getLong(KEY_JANK_JANK, 0)
+            val w = prefs.getLong(KEY_JANK_WORST, 0)
+            val pct = (j * 1000 / f) / 10.0
+            "$f frames · $pct% jank · worst $w ms (last session)"
+        }
+    } catch (_: Exception) { null }
 
     // --- Equalizer (built-in 5-band) ---
 
@@ -545,6 +686,48 @@ class SettingsRepository(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    // --- Cast volume (per speaker) ---
+
+    /**
+     * Last cast volume (0..100) the user set for [deviceId], or null
+     * when never set. Stored under `cast_volume_<deviceId>`.
+     */
+    fun getCastVolume(deviceId: String): Int? = try {
+        val v = prefs.getInt(KEY_CAST_VOLUME_PREFIX + deviceId, -1)
+        if (v in 0..100) v else null
+    } catch (_: Exception) { null }
+
+    fun setCastVolume(deviceId: String, percent: Int) {
+        try {
+            prefs.edit()
+                .putInt(KEY_CAST_VOLUME_PREFIX + deviceId, percent.coerceIn(0, 100))
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    // --- 1.4.3: auto-download cap / wifi, updates, recent searches ---
+    /** GB cap for auto-downloads only; -1 unlimited. Default 5 GB. */
+    fun getAutoDownloadCapGb(): Int = try {
+        val v = prefs.getInt(KEY_AUTO_CAP_GB, 5); if (v in listOf(1,2,5,10,20,-1)) v else 5
+    } catch (_: Exception) { 5 }
+    fun setAutoDownloadCapGb(gb: Int) { try { prefs.edit().putInt(KEY_AUTO_CAP_GB, if (gb in listOf(1,2,5,10,20,-1)) gb else 5).apply() } catch (_: Exception) {} }
+    fun autoDownloadCapBytes(): Long { val gb = getAutoDownloadCapGb(); return if (gb < 0) -1L else gb * 1024L * 1024L * 1024L }
+    fun isAutoDownloadWifiOnly(): Boolean = try { prefs.getBoolean(KEY_AUTO_WIFI, false) } catch (_: Exception) { false }
+    fun setAutoDownloadWifiOnly(v: Boolean) { try { prefs.edit().putBoolean(KEY_AUTO_WIFI, v).apply() } catch (_: Exception) {} }
+    fun isUpdateAutoCheck(): Boolean = try { prefs.getBoolean(KEY_UPDATE_AUTO, true) } catch (_: Exception) { true }
+    fun setUpdateAutoCheck(v: Boolean) { try { prefs.edit().putBoolean(KEY_UPDATE_AUTO, v).apply() } catch (_: Exception) {} }
+    fun getLastUpdateCheckMs(): Long = try { prefs.getLong(KEY_UPDATE_LAST, 0L) } catch (_: Exception) { 0L }
+    fun setLastUpdateCheckMs(ms: Long) { try { prefs.edit().putLong(KEY_UPDATE_LAST, ms).apply() } catch (_: Exception) {} }
+    fun getRecentSearches(): List<String> = try {
+        (prefs.getString(KEY_RECENT_SEARCHES, "") ?: "").split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+    } catch (_: Exception) { emptyList() }
+    fun addRecentSearch(q: String) {
+        val clean = q.trim().take(80); if (clean.isEmpty()) return
+        val next = (listOf(clean) + getRecentSearches().filterNot { it.equals(clean, true) }).take(10)
+        try { prefs.edit().putString(KEY_RECENT_SEARCHES, next.joinToString("\n")).apply() } catch (_: Exception) {}
+    }
+    fun clearRecentSearches() { try { prefs.edit().remove(KEY_RECENT_SEARCHES).apply() } catch (_: Exception) {} }
+
     // --- Swipe actions ---
 
     fun getSwipeAction(key: String): String {
@@ -555,8 +738,195 @@ class SettingsRepository(private val context: Context) {
         } catch (_: Exception) { def }
     }
 
+    private val _swipeActions = MutableStateFlow<Map<String,String>>(emptyMap())
+    val swipeActionsFlow: kotlinx.coroutines.flow.StateFlow<Map<String,String>> = _swipeActions
+    fun swipeActionsSnapshot(): Map<String,String> {
+        if (_swipeActions.value.isEmpty()) {
+            _swipeActions.value = listOf(SwipeActions.KEY_SONG_LEFT, SwipeActions.KEY_SONG_RIGHT,
+                SwipeActions.KEY_MINI_LEFT, SwipeActions.KEY_MINI_RIGHT,
+                SwipeActions.KEY_MINI_UP, SwipeActions.KEY_MINI_DOWN)
+                .associateWith { getSwipeAction(it) }
+        }
+        return _swipeActions.value
+    }
     fun setSwipeAction(key: String, action: String) {
         if (!SwipeActions.allowedFor(key).contains(action)) return
         try { prefs.edit().putString(key, action).apply() } catch (_: Exception) {}
+        _swipeActions.value = swipeActionsSnapshot() + (key to action)
     }
+    // --- 1.4.5: download quality / radio / pins / home / backup ---
+    /** Download quality kbps; 0 = original (existing behaviour, default). */
+    fun getDownloadBitrate(): Int = try {
+        val v = prefs.getInt(KEY_DOWNLOAD_BITRATE, 0)
+        if (v in listOf(0, 320, 192, 128)) v else 0
+    } catch (_: Exception) { 0 }
+    fun setDownloadBitrate(kbps: Int) {
+        try { prefs.edit().putInt(KEY_DOWNLOAD_BITRATE, if (kbps in listOf(0,320,192,128)) kbps else 0).apply() } catch (_: Exception) {}
+    }
+    /** Keep playing similar songs when the queue ends. Default ON. */
+    /** Autoplay at queue end: similar (default) | artist | library | silence. */
+    fun getAutoplayMode(): String = try {
+        val v = prefs.getString(KEY_AUTOPLAY_MODE, null)
+        when {
+            v in listOf("similar", "artist", "library", "silence") -> v!!
+            // Migrate the earlier boolean toggle if present.
+            prefs.contains(KEY_KEEP_SIMILAR) && !prefs.getBoolean(KEY_KEEP_SIMILAR, true) -> "silence"
+            else -> "similar"
+        }
+    } catch (_: Exception) { "similar" }
+    fun setAutoplayMode(v: String) {
+        try {
+            prefs.edit().putString(KEY_AUTOPLAY_MODE,
+                if (v in listOf("similar", "artist", "library", "silence")) v else "similar")
+                .putBoolean(KEY_KEEP_SIMILAR, v != "silence").apply()
+        } catch (_: Exception) {}
+    }
+    fun isKeepPlayingSimilar(): Boolean = getAutoplayMode() != "silence"
+    fun setKeepPlayingSimilar(v: Boolean) { setAutoplayMode(if (v) "similar" else "silence") }
+
+    fun getPrecacheCount(): Int = try {
+        val v = prefs.getInt(KEY_PRECACHE_COUNT, 5); if (v in listOf(2, 5, 15)) v else 5
+    } catch (_: Exception) { 5 }
+    fun setPrecacheCount(n: Int) { try { prefs.edit().putInt(KEY_PRECACHE_COUNT, if (n in listOf(2,5,15)) n else 5).apply() } catch (_: Exception) {} }
+
+    fun getArtistSort(): String = try { if (prefs.getString(KEY_ARTIST_SORT, "az") == "za") "za" else "az" } catch (_: Exception) { "az" }
+    fun setArtistSort(v: String) { try { prefs.edit().putString(KEY_ARTIST_SORT, if (v == "za") "za" else "az").apply() } catch (_: Exception) {} }
+    fun getPlaylistSort(): String = try { if (prefs.getString(KEY_PLAYLIST_SORT, "name") == "updated") "updated" else "name" } catch (_: Exception) { "name" }
+    fun setPlaylistSort(v: String) { try { prefs.edit().putString(KEY_PLAYLIST_SORT, if (v == "updated") "updated" else "name").apply() } catch (_: Exception) {} }
+    fun getAlbumGridCols(): Int = try { if (prefs.getInt(KEY_ALBUM_GRID, 2) == 3) 3 else 2 } catch (_: Exception) { 2 }
+    fun setAlbumGridCols(n: Int) { try { prefs.edit().putInt(KEY_ALBUM_GRID, if (n == 3) 3 else 2).apply() } catch (_: Exception) {} }
+
+    fun isCoverHintSeen(): Boolean = try { prefs.getBoolean(KEY_COVER_HINT, false) } catch (_: Exception) { true }
+    fun setCoverHintSeen() { try { prefs.edit().putBoolean(KEY_COVER_HINT, true).apply() } catch (_: Exception) {} }
+
+    /** Long-track (katha/mix) resume positions, capped map. */
+    fun getLongTrackPosition(id: String): Long = try {
+        (prefs.getString(KEY_LONG_POS, "") ?: "").lineSequence()
+            .firstOrNull { it.substringBefore('=') == id }
+            ?.substringAfter('=', "")?.toLongOrNull() ?: 0L
+    } catch (_: Exception) { 0L }
+    fun setLongTrackPosition(id: String, ms: Long) {
+        try {
+            val map = LinkedHashMap<String, Long>()
+            (prefs.getString(KEY_LONG_POS, "") ?: "").lineSequence().forEach { line ->
+                val k = line.substringBefore('='); val v = line.substringAfter('=', "").toLongOrNull()
+                if (k.isNotBlank() && v != null) map[k] = v
+            }
+            if (ms <= 0) map.remove(id) else { map.remove(id); map[id] = ms }
+            while (map.size > 200) map.remove(map.keys.first())
+            prefs.edit().putString(KEY_LONG_POS,
+                map.entries.joinToString("\n") { "${it.key}=${it.value}" }).apply()
+        } catch (_: Exception) {}
+    }
+
+    /** Pins belong to one server library; clear on account switch/logout. */
+    fun clearPins() {
+        try { prefs.edit().remove(KEY_PINNED_ALBUMS).remove(KEY_PINNED_PLAYLISTS).apply() } catch (_: Exception) {}
+    }
+
+    /** Per-section restore defaults (Poweramp pattern, plain). */
+    fun resetSection(section: String) {
+        try {
+            val e = prefs.edit()
+            when (section) {
+                "appearance" -> listOf(KEY_THEME, KEY_DYNAMIC_COLOR, KEY_PLAYER_LAYOUT,
+                    KEY_REDUCE_MOTION, KEY_HOME_ORDER, KEY_HOME_HIDDEN, KEY_ARTWORK_HIGH)
+                    .forEach { e.remove(it) }
+                "playback" -> listOf(KEY_BITRATE, KEY_GAPLESS, KEY_CROSSFADE, KEY_SLEEP_FADE,
+                    KEY_SLEEP_EOT, KEY_SCROBBLE, KEY_SCREEN_LOCK, KEY_AUTOPLAY_MODE,
+                    KEY_KEEP_SIMILAR).forEach { e.remove(it) }
+                "sound" -> listOf(KEY_EQ_ENABLED, KEY_EQ_PRESET, KEY_EQ_BANDS, KEY_EQ_PREAMP,
+                    KEY_VOLUME_BOOST, KEY_SKIP_SILENCE, KEY_COMPRESSOR, KEY_REPLAYGAIN_MODE,
+                    KEY_HEADPHONE_PROFILE, KEY_HEADPHONE_PREV_BANDS).forEach { e.remove(it) }
+                "offline" -> listOf(KEY_AUTO_DOWNLOAD, KEY_MIX_ENABLED, KEY_MIX_SIZE,
+                    KEY_MIX_WIFI, KEY_AUTO_CAP_GB, KEY_AUTO_WIFI, KEY_DOWNLOAD_BITRATE,
+                    KEY_PRECACHE, KEY_PRECACHE_COUNT, KEY_KEEP_FAVORITES).forEach { e.remove(it) }
+                "gestures" -> {
+                    listOf(SwipeActions.KEY_SONG_LEFT, SwipeActions.KEY_SONG_RIGHT,
+                        SwipeActions.KEY_MINI_LEFT, SwipeActions.KEY_MINI_RIGHT,
+                        SwipeActions.KEY_MINI_UP, SwipeActions.KEY_MINI_DOWN)
+                        .forEach { e.remove(it) }
+                    _swipeActions.value = emptyMap()
+                }
+            }
+            e.apply()
+        } catch (_: Exception) {}
+    }
+    /** Pre-download the next queue tracks (Wi-Fi/unmetered, inside auto cap). Default ON. */
+    fun isPrecacheNext(): Boolean = try { prefs.getBoolean(KEY_PRECACHE, true) } catch (_: Exception) { true }
+    fun setPrecacheNext(v: Boolean) { try { prefs.edit().putBoolean(KEY_PRECACHE, v).apply() } catch (_: Exception) {} }
+    /** Keep every loved song downloaded (Wi-Fi sync, inside auto cap). Default ON. */
+    fun isKeepFavoritesDownloaded(): Boolean = try { prefs.getBoolean(KEY_KEEP_FAVORITES, true) } catch (_: Exception) { true }
+    fun setKeepFavoritesDownloaded(v: Boolean) { try { prefs.edit().putBoolean(KEY_KEEP_FAVORITES, v).apply() } catch (_: Exception) {} }
+
+    fun getAlbumSort(): String = try {
+        val v = prefs.getString(KEY_ALBUM_SORT, "alphabeticalByName") ?: "alphabeticalByName"
+        if (v in ALBUM_SORTS) v else "alphabeticalByName"
+    } catch (_: Exception) { "alphabeticalByName" }
+    fun setAlbumSort(v: String) {
+        try { prefs.edit().putString(KEY_ALBUM_SORT, if (v in ALBUM_SORTS) v else "alphabeticalByName").apply() } catch (_: Exception) {}
+    }
+
+    fun getHomeRailsOrder(): List<String> = try {
+        HomeRails.normalize((prefs.getString(KEY_HOME_ORDER, "") ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() })
+    } catch (_: Exception) { HomeRails.ALL }
+    fun setHomeRailsOrder(order: List<String>) {
+        try { prefs.edit().putString(KEY_HOME_ORDER, HomeRails.normalize(order).joinToString(",")).apply() } catch (_: Exception) {}
+    }
+    fun getHomeRailsHidden(): Set<String> = try {
+        (prefs.getString(KEY_HOME_HIDDEN, "") ?: "").split(",").map { it.trim() }
+            .filter { it in HomeRails.ALL }.toSet()
+    } catch (_: Exception) { emptySet() }
+    fun setHomeRailHidden(id: String, hidden: Boolean) {
+        if (id !in HomeRails.ALL) return
+        val next = if (hidden) getHomeRailsHidden() + id else getHomeRailsHidden() - id
+        try { prefs.edit().putString(KEY_HOME_HIDDEN, next.joinToString(",")).apply() } catch (_: Exception) {}
+    }
+
+    private fun idSet(key: String): Set<String> = try {
+        (prefs.getString(key, "") ?: "").split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    } catch (_: Exception) { emptySet() }
+    private fun putIdSet(key: String, ids: Set<String>) {
+        try { prefs.edit().putString(key, ids.take(1000).joinToString("\n")).apply() } catch (_: Exception) {}
+    }
+    fun pinnedAlbumIds(): Set<String> = idSet(KEY_PINNED_ALBUMS)
+    fun isAlbumPinned(id: String): Boolean = id in pinnedAlbumIds()
+    fun setAlbumPinned(id: String, pinned: Boolean) {
+        if (id.isBlank()) return
+        putIdSet(KEY_PINNED_ALBUMS, if (pinned) pinnedAlbumIds() + id else pinnedAlbumIds() - id)
+    }
+    fun pinnedPlaylistIds(): Set<String> = idSet(KEY_PINNED_PLAYLISTS)
+    fun isPlaylistPinned(id: String): Boolean = id in pinnedPlaylistIds()
+    fun setPlaylistPinned(id: String, pinned: Boolean) {
+        if (id.isBlank()) return
+        putIdSet(KEY_PINNED_PLAYLISTS, if (pinned) pinnedPlaylistIds() + id else pinnedPlaylistIds() - id)
+    }
+
+    /** Settings backup JSON. Whitelist codec: passwords/accounts never export. */
+    fun exportSettingsJson(): String = try {
+        SettingsBackup.encode(prefs.all, System.currentTimeMillis())
+    } catch (_: Exception) { SettingsBackup.encode(emptyMap(), System.currentTimeMillis()) }
+
+    /** Import a backup; returns applied count, or -1 for a bad file. */
+    fun importSettingsJson(text: String): Int {
+        val values = SettingsBackup.decode(text) ?: return -1
+        return try {
+            val e = prefs.edit()
+            var n = 0
+            for ((k, v) in values) {
+                when (v) {
+                    is Boolean -> e.putBoolean(k, v)
+                    is Int -> e.putInt(k, v)
+                    is Long -> e.putLong(k, v)
+                    is String -> e.putString(k, v)
+                    else -> continue
+                }
+                n++
+            }
+            if (!e.commit()) return -1
+            _swipeActions.value = emptyMap()
+            n
+        } catch (_: Exception) { -1 }
+    }
+
 }

@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Flow, with every step logged to [RaopLogger]:
  *  1. Discover `_airplay._tcp` (features TXT; bits 43/48 hint transient
- *     support); fall back to 10.0.0.148:7000 (confirmed in the 1.2.5 log).
+ *     support). Discovery only — no hardcoded fallback host.
  *  2. `POST /pair-setup` M1 (HAP SRP-6a, PIN "3939"); on rejection try
  *     `POST /pair-pin-start` first, then M1 again.
  *  3. M2 -> compute SRP -> M3 -> M4, verifying the server proof.
@@ -30,8 +30,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object Ap2Probe {
     private const val TAG = "ap2probe"
-    private const val FALLBACK_HOST = "10.0.0.148"
-    private const val FALLBACK_PORT = 7000
     private const val DISCOVER_MS = 4000L
 
     private val running = AtomicBoolean(false)
@@ -164,9 +162,8 @@ object Ap2Probe {
                     "(transientBit=${transientCapable(target.features)})",
             )
         } else {
-            host = FALLBACK_HOST
-            port = FALLBACK_PORT
-            RaopLogger.log("[$TAG] discovery found nothing — fallback to $host:$port")
+            RaopLogger.log("[$TAG] PROBE RESULT: FAILED — no AirPlay device discovered")
+            return
         }
 
         // -- TCP -------------------------------------------------------

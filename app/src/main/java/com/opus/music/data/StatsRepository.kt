@@ -23,7 +23,10 @@ data class SongMeta(
 data class MixCandidate(
     val meta: SongMeta,
     val playCount: Int,
-    val starred: Boolean
+    val starred: Boolean,
+    val lastPlayedMs: Long = 0L,
+    val starredAtMs: Long = 0L,
+    val rating: Int = 0
 )
 
 /**
@@ -81,7 +84,8 @@ class StatsRepository(context: Context) {
                 val meta = try {
                     json.decodeFromString(SongMeta.serializer(), metaStr)
                 } catch (_: Exception) { return@mapNotNull null }
-                MixCandidate(meta, n, starred = false)
+                MixCandidate(meta, n, starred = false,
+                    lastPlayedMs = try { prefs.getLong(lastPlayedKey(id), 0L) } catch (_: Exception) { 0L })
             }
             .sortedByDescending { it.playCount }
             .take(limit.coerceAtLeast(1))
@@ -111,6 +115,26 @@ class StatsRepository(context: Context) {
             .sortedByDescending { it.second }
             .take(limit.coerceAtLeast(1))
             .map { it.first }
+    } catch (_: Exception) { emptyList() }
+
+    /** Every candidate with a play count, most-played first. */
+    fun allCandidates(): List<MixCandidate> = topPlayed(Int.MAX_VALUE)
+
+    fun totalPlays(): Int = try {
+        prefs.all.entries.filter { it.key.startsWith("pc_") }
+            .sumOf { (it.value as? Int)?.coerceAtLeast(0) ?: 0 }
+    } catch (_: Exception) { 0 }
+
+    /** Recently played with timestamps, newest first (history screen). */
+    fun history(limit: Int): List<Pair<SongMeta, Long>> = try {
+        prefs.all.keys.filter { it.startsWith("lp_") }.mapNotNull { k ->
+            val id = k.removePrefix("lp_")
+            val ts = (prefs.all[k] as? Long) ?: 0L
+            val metaStr = prefs.getString(metaKey(id), null) ?: return@mapNotNull null
+            val meta = try { json.decodeFromString(SongMeta.serializer(), metaStr) }
+                catch (_: Exception) { return@mapNotNull null }
+            meta to ts
+        }.sortedByDescending { it.second }.take(limit.coerceAtLeast(0))
     } catch (_: Exception) { emptyList() }
 
     fun lastPlayedAt(id: String): Long = try {
@@ -158,5 +182,40 @@ object OfflineMixSelector {
             if (seen.add(c.meta.id)) out.add(c.meta)
         }
         return out
+    }
+}
+
+
+/** Pure listening-stats aggregates for the Stats screen. */
+object StatsMath {
+    data class NamedCount(val name: String, val plays: Int, val songs: Int)
+
+    fun listeningSeconds(candidates: List<MixCandidate>): Long =
+        candidates.sumOf { it.playCount.toLong().coerceAtLeast(0) * it.meta.duration.coerceAtLeast(0) }
+
+    fun topArtists(candidates: List<MixCandidate>, limit: Int): List<NamedCount> =
+        aggregate(candidates, limit) { it.meta.artist?.takeIf { a -> a.isNotBlank() } }
+
+    fun topAlbums(candidates: List<MixCandidate>, limit: Int): List<NamedCount> =
+        aggregate(candidates, limit) { c ->
+            val album = c.meta.album?.takeIf { it.isNotBlank() } ?: return@aggregate null
+            val artist = c.meta.artist?.takeIf { it.isNotBlank() }
+            if (artist != null) "$album — $artist" else album
+        }
+
+    private fun aggregate(
+        candidates: List<MixCandidate>, limit: Int,
+        key: (MixCandidate) -> String?
+    ): List<NamedCount> {
+        val plays = LinkedHashMap<String, Int>()
+        val songs = LinkedHashMap<String, Int>()
+        for (c in candidates) {
+            val k = key(c) ?: continue
+            plays[k] = (plays[k] ?: 0) + c.playCount.coerceAtLeast(0)
+            songs[k] = (songs[k] ?: 0) + 1
+        }
+        return plays.entries.map { NamedCount(it.key, it.value, songs[it.key] ?: 0) }
+            .sortedWith(compareByDescending<NamedCount> { it.plays }.thenBy { it.name.lowercase() })
+            .take(limit.coerceAtLeast(0))
     }
 }

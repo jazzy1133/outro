@@ -301,8 +301,8 @@ $BUILD_TOOLS/aapt2 link \
   --rename-manifest-package com.opus.music \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 24 \
-  --version-name "1.3.5" \
+  --version-code 38 \
+  --version-name "1.4.8-test2" \
   $BUILD/res-out/*.flat $UI_RES_FLATS
 
 # Fix: Generate material3 R with REAL IDs from aapt2's output.
@@ -415,22 +415,57 @@ while IFS=: read -r g a v ext; do
   fi
 done < "$RESOLVED"
 echo "dex program inputs: $(wc -l < $DEX_LIST)"
+
+# Step 6b: R8 shrink + optimize (Phase C2). Full-program pass over the
+# app jar AND all library jars, using our rules plus every AAR's own
+# consumer proguard.txt (what AGP would feed it). -dontobfuscate is in
+# the rules (see scripts/r8-rules.pro for why). R8 emits DEX directly
+# (its classfile mode rejects --min-api and Kotlin sealed classes), so
+# on success its dex files go straight to packaging and D8 is skipped.
+# On ANY R8 failure we fall back to the D8 path and say so loudly in
+# the log — an honest unshrunk build beats a silently broken shrunk one.
 DEX_INPUTS="$BUILD/app-classes.jar $(tr '\n' ' ' < $DEX_LIST)"
+R8_OK=0
+R8_ARGS=""
+if [ -f "$PROJECT/scripts/r8-rules.pro" ]; then
+  R8_ARGS="--pg-conf $PROJECT/scripts/r8-rules.pro"
+  for _d in $BUILD/aar-extract/*/; do
+    [ -f "$_d/proguard.txt" ] && R8_ARGS="$R8_ARGS --pg-conf $_d/proguard.txt"
+  done
+  echo "=== Step 6b: R8 shrink ==="
+  if java -Xmx4G -cp $BUILD_TOOLS/lib/d8.jar com.android.tools.r8.R8 \
+      --release --min-api 26 --lib $PLATFORM \
+      $R8_ARGS \
+      --output $BUILD/app-classes-r8.jar \
+      $DEX_INPUTS > $BUILD/r8.log 2>&1; then
+    rm -rf $BUILD/r8-dex && mkdir -p $BUILD/r8-dex
+    (cd $BUILD/r8-dex && unzip -o -q $BUILD/app-classes-r8.jar "*.dex")
+    if [ -f "$BUILD/r8-dex/classes.dex" ]; then
+      R8_OK=1
+      echo "R8 OK: shrunk dex ($(ls $BUILD/r8-dex/*.dex | wc -l) files, $(du -sh $BUILD/r8-dex | cut -f1))"
+    else
+      echo "R8 produced no dex — falling back to D8 path"
+    fi
+  else
+    echo "R8 FAILED — falling back to unshrunk dex inputs (see $BUILD/r8.log):"
+    tail -5 $BUILD/r8.log
+  fi
+fi
 
-# Main dex list: startup classes MUST be in primary classes.dex
-# or Android can't find them at launch (instant ClassNotFoundException crash).
-# NOTE: Disabled - using --min-api 26 without main-dex-list (like working bare test)
-# cat > $BUILD/main-dex-list.txt << 'EOF'
-# com/opus/music/MainActivity.class
-# com/opus/music/CrashReportActivity.class
-# EOF
-
-$BUILD_TOOLS/d8 \
-  --min-api 26 \
-  --lib $PLATFORM \
-  --output $BUILD/dex \
-  $DEX_INPUTS > $BUILD/d8.log 2>&1 || { echo "D8 FAILED:"; tail -30 $BUILD/d8.log; exit 1; }
-echo "D8 OK."
+# Clean the dex dir in BOTH paths: a stale classesN.dex from a previous
+# build must never leak into this APK (duplicate class definitions).
+rm -rf $BUILD/dex && mkdir -p $BUILD/dex
+if [ "$R8_OK" = "1" ]; then
+  cp $BUILD/r8-dex/*.dex $BUILD/dex/
+  echo "Using R8-shrunk dex (D8 skipped)."
+else
+  $BUILD_TOOLS/d8 \
+    --min-api 26 \
+    --lib $PLATFORM \
+    --output $BUILD/dex \
+    $DEX_INPUTS > $BUILD/d8.log 2>&1 || { echo "D8 FAILED:"; tail -30 $BUILD/d8.log; exit 1; }
+  echo "D8 OK."
+fi
 
 echo "=== Step 7: Add dex to APK ==="
 cp $BUILD/apk/base-unaligned.apk $BUILD/apk/outro-unsigned.apk
@@ -439,6 +474,86 @@ for dex in *.dex; do
   $JAVA_HOME/bin/jar uf $BUILD/apk/outro-unsigned.apk $dex
 done
 cd $PROJECT
+
+echo "=== Step 7b: Merge META-INF/services from dependency jars ==="
+# AGP merges java.util.ServiceLoader provider files (META-INF/services/*)
+# from every dependency jar into the APK; this manual pipeline must do it
+# by hand. kotlinx-coroutines discovers its Android Main dispatcher (and
+# the coroutine exception handler) through these files whenever the
+# reflective fast path is unavailable. Omitting them crashed 1.4.0 at
+# startup: R8 dropped the ANDROID_DETECTED field write, discovery fell
+# back to the services-resource path, and the APK had no such resources.
+# See ~/workspace/outro/docs/crash-140-investigation.md.
+rm -rf $BUILD/services-merge && mkdir -p $BUILD/services-merge
+python3 - $BUILD/services-merge $DEX_INPUTS <<'PYEOF'
+import os, sys, zipfile
+outdir = sys.argv[1]
+jars = sys.argv[2:]
+providers = {}
+for jar in jars:
+    try:
+        z = zipfile.ZipFile(jar)
+    except Exception:
+        continue
+    for name in z.namelist():
+        if not name.startswith("META-INF/services/") or name.endswith("/"):
+            continue
+        svc = name[len("META-INF/services/"):]
+        try:
+            text = z.read(name).decode("utf-8", "replace")
+        except Exception:
+            continue
+        lst = providers.setdefault(svc, [])
+        for line in text.splitlines():
+            p = line.split("#", 1)[0].strip()
+            if p and p not in lst:
+                lst.append(p)
+for svc, lst in sorted(providers.items()):
+    path = os.path.join(outdir, "META-INF", "services", svc)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lst) + "\n")
+    print(f"services: {svc} -> {', '.join(lst)}")
+if not providers:
+    print("services: WARNING - no META-INF/services entries found in inputs")
+PYEOF
+(cd $BUILD/services-merge && zip -q -r $BUILD/apk/outro-unsigned.apk META-INF)
+echo "merged services entries: $(find $BUILD/services-merge -type f | wc -l)"
+
+echo "=== Step 7c: Baseline Profile (library rules via profgen) ==="
+PROFGEN=""
+for cand in "$ANDROID_SDK/cmdline-tools/latest/bin/profgen" "$ANDROID_SDK/cmdline-tools/latest/cmdline-tools/bin/profgen"; do
+  [ -x "$cand" ] && PROFGEN="$cand" && break
+done
+if [ -z "$PROFGEN" ]; then
+  echo "FATAL: profgen not found in SDK cmdline-tools; baseline profile would be silently dropped."
+  exit 1
+fi
+python3 - $BUILD <<'PYEOF'
+import glob, sys
+rules=set()
+for f in glob.glob(sys.argv[1]+"/aar-extract/*/baseline-prof.txt"):
+    for line in open(f, errors="replace"):
+        r=line.split("#",1)[0].strip()
+        if r: rules.add(r)
+import os
+app=os.path.expanduser("~/workspace/jazzy/scripts/baseline-prof-app.txt")
+if os.path.exists(app):
+    for line in open(app, errors="replace"):
+        r=line.split("#",1)[0].strip()
+        if r: rules.add(r)
+open(sys.argv[1]+"/baseline-rules.txt","w").write("\n".join(sorted(rules))+"\n")
+PYEOF
+echo "baseline rules: $(wc -l < $BUILD/baseline-rules.txt)"
+mkdir -p $BUILD/dexopt/assets/dexopt
+if ! "$PROFGEN" bin $BUILD/baseline-rules.txt \
+    --apk $BUILD/apk/outro-unsigned.apk \
+    --output $BUILD/dexopt/assets/dexopt/baseline.prof \
+    --output-meta $BUILD/dexopt/assets/dexopt/baseline.profm > $BUILD/profgen.log 2>&1; then
+  echo "FATAL: profgen failed:"; cat $BUILD/profgen.log; exit 1
+fi
+(cd $BUILD/dexopt && zip -q -r $BUILD/apk/outro-unsigned.apk assets)
+echo "baseline profile packaged: $(ls -lh $BUILD/dexopt/assets/dexopt/ | tail -n +2)"
 
 echo "=== Step 8: Zipalign ==="
 $BUILD_TOOLS/zipalign -f 4 $BUILD/apk/outro-unsigned.apk $BUILD/apk/outro-aligned.apk

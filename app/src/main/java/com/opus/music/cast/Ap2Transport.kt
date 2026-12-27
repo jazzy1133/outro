@@ -194,6 +194,13 @@ class Ap2Transport(private val appContext: Context) : UrlSpeakerTransport, Seeka
             }
             RaopLogger.log("[ap2cast] AP2 streaming to '${sp.name}' (${sp.host}:${sp.port})")
             session = s
+            // Re-apply the user's volume for THIS speaker only. A
+            // level set on a previous speaker must not land on this
+            // one (CastManager seeds/applies per device after play).
+            if (volumeDeviceId != sp.id) {
+                volumePercent = 100
+                volumeDeviceId = sp.id
+            }
             if (volumePercent != 100) {
                 val db = (-30.0 + (volumePercent / 100.0) * 30.0).toFloat()
                 s.audioSession?.setVolumeDb(db)
@@ -228,13 +235,23 @@ class Ap2Transport(private val appContext: Context) : UrlSpeakerTransport, Seeka
     @Volatile
     private var volumePercent: Int = 100
 
-    /** Set the speaker volume (0..100). Mirrors the RAOP dB mapping. */
-    fun setVolume(percent: Int) {
+    /** Device [volumePercent] was set for; never carried to another speaker. */
+    @Volatile
+    private var volumeDeviceId: String? = null
+
+    /**
+     * Set the speaker volume (0..100). Mirrors the RAOP dB mapping.
+     * Push transport: this is sender-side attenuation, the speaker's
+     * own volume is unknown — [currentVolume] stays null so
+     * CastManager seeds from the persisted per-device value instead.
+     */
+    override fun setVolume(device: SpeakerDevice, percent: Int) {
         val p = percent.coerceIn(0, 100)
         volumePercent = p
+        volumeDeviceId = device.id
         val cur = synchronized(lock) { session }
         if (cur != null && cur.fallback) {
-            raop.setVolume(p)
+            raop.setVolume(device, p)
             return
         }
         val db = (-30.0 + (p / 100.0) * 30.0).toFloat()

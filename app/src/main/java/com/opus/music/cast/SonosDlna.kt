@@ -25,12 +25,16 @@ object SonosDlna {
         val udn: String,
         val name: String,
         val avTransportUrl: String,
+        /** RenderingControl control URL (volume); null when not discovered. */
+        val renderingControlUrl: String? = null,
     )
 
     private const val SSDP_ADDR = "239.255.255.250"
     private const val SSDP_PORT = 1900
     private const val ZONE_PLAYER_ST = "urn:schemas-upnp-org:device:ZonePlayer:1"
     private const val AVTRANSPORT_SERVICE = "urn:schemas-upnp-org:service:AVTransport:1"
+    private const val RENDERING_CONTROL_SERVICE =
+        "urn:schemas-upnp-org:service:RenderingControl:1"
 
     /**
      * Multicast M-SEARCH for Sonos ZonePlayers. Returns one entry per
@@ -128,6 +132,47 @@ object SonosDlna {
         return parsePositionInfo(body)
     }
 
+    /**
+     * Set the speaker volume (0..100) via RenderingControl SetVolume.
+     * No-op when no RenderingControl endpoint is known for [device].
+     */
+    fun setVolume(device: SonosDevice, percent: Int) {
+        val url = renderingControlUrl(device) ?: return
+        soap(
+            url, "SetVolume",
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>" +
+                "<DesiredVolume>${percent.coerceIn(0, 100)}</DesiredVolume>",
+            RENDERING_CONTROL_SERVICE,
+        )
+    }
+
+    /** Current speaker volume (0..100) via RenderingControl GetVolume, or null. */
+    fun getVolume(device: SonosDevice): Int? {
+        val url = renderingControlUrl(device) ?: return null
+        val body = soap(
+            url, "GetVolume",
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>",
+            RENDERING_CONTROL_SERVICE,
+        )
+        return parseCurrentVolume(body)
+    }
+
+    /**
+     * RenderingControl endpoint for [device]: the URL from discovery
+     * when present, else derived from the AVTransport URL (Sonos lays
+     * both out as /MediaRenderer/<Service>/Control). Null when neither
+     * works — volume then stays a no-op rather than guessing further.
+     */
+    fun renderingControlUrl(device: SonosDevice): String? {
+        device.renderingControlUrl?.takeIf { it.isNotBlank() }?.let { return it }
+        val av = device.avTransportUrl
+        return if (av.contains("/AVTransport/")) {
+            av.replace("/AVTransport/", "/RenderingControl/")
+        } else {
+            null
+        }
+    }
+
     // ------------------------------------------------------------------
     // Pure helpers (unit-testable)
     // ------------------------------------------------------------------
@@ -151,12 +196,21 @@ object SonosDlna {
         return null
     }
 
+    /** Parsed device description: identity plus absolute control URLs. */
+    data class ParsedDevice(
+        val udn: String,
+        val name: String,
+        val avTransportUrl: String,
+        val renderingControlUrl: String?,
+    )
+
     /**
-     * Parse a Sonos device description XML: returns (udn, friendlyName,
-     * avTransportControlUrl) with the control URL resolved to absolute form
-     * against [locationUrl], or null when the AVTransport service is absent.
+     * Parse a Sonos device description XML: identity plus the
+     * AVTransport (required) and RenderingControl (optional, volume)
+     * control URLs resolved to absolute form against [locationUrl],
+     * or null when the AVTransport service is absent.
      */
-    fun parseDeviceDesc(xml: String, locationUrl: String): Triple<String, String, String>? {
+    fun parseDeviceDesc(xml: String, locationUrl: String): ParsedDevice? {
         return try {
             val dbf = DocumentBuilderFactory.newInstance()
             dbf.isNamespaceAware = false
@@ -166,7 +220,8 @@ object SonosDlna {
             val name = doc.getElementsByTagName("friendlyName").item(0)?.textContent?.trim()
                 ?: "Sonos"
             val services = doc.getElementsByTagName("service")
-            var controlUrl: String? = null
+            var avControlUrl: String? = null
+            var rcControlUrl: String? = null
             for (i in 0 until services.length) {
                 val svc = services.item(i)
                 var type: String? = null
@@ -178,25 +233,36 @@ object SonosDlna {
                         "controlURL" -> ctrl = kids.item(j).textContent?.trim()
                     }
                 }
-                if (type == AVTRANSPORT_SERVICE && !ctrl.isNullOrEmpty()) {
-                    controlUrl = ctrl
-                    break
+                if (ctrl.isNullOrEmpty()) continue
+                when (type) {
+                    AVTRANSPORT_SERVICE -> if (avControlUrl == null) avControlUrl = ctrl
+                    RENDERING_CONTROL_SERVICE -> if (rcControlUrl == null) rcControlUrl = ctrl
                 }
             }
-            controlUrl ?: return null
-            val absolute = URL(URL(locationUrl), controlUrl).toString()
-            Triple(udn, name, absolute)
+            val av = avControlUrl ?: return null
+            ParsedDevice(
+                udn = udn,
+                name = name,
+                avTransportUrl = URL(URL(locationUrl), av).toString(),
+                renderingControlUrl = rcControlUrl?.let {
+                    URL(URL(locationUrl), it).toString()
+                },
+            )
         } catch (_: Exception) {
             null
         }
     }
 
-    fun buildSoapEnvelope(action: String, bodyXml: String): String =
+    fun buildSoapEnvelope(
+        action: String,
+        bodyXml: String,
+        service: String = AVTRANSPORT_SERVICE,
+    ): String =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
             "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
             "<s:Body>" +
-            "<u:$action xmlns:u=\"$AVTRANSPORT_SERVICE\">$bodyXml</u:$action>" +
+            "<u:$action xmlns:u=\"$service\">$bodyXml</u:$action>" +
             "</s:Body></s:Envelope>"
 
     fun didlLite(streamUrl: String, title: String, artist: String): String =
@@ -249,6 +315,10 @@ object SonosDlna {
     fun parseTransportState(soapXml: String): String? =
         extractTag(soapXml, "CurrentTransportState")
 
+    /** Extract &lt;CurrentVolume&gt; (0..100) from a GetVolume response. */
+    fun parseCurrentVolume(soapXml: String): Int? =
+        extractTag(soapXml, "CurrentVolume")?.toIntOrNull()?.coerceIn(0, 100)
+
     /** (RelTime, TrackDuration) in ms from a GetPositionInfo response. */
     fun parsePositionInfo(soapXml: String): Pair<Long, Long>? {
         val rel = parseRelTime(extractTag(soapXml, "RelTime")) ?: return null
@@ -279,8 +349,11 @@ object SonosDlna {
     private fun describeDevice(locationUrl: String): SonosDevice? {
         return try {
             val xml = httpGet(locationUrl, 4000) ?: return null
-            val (udn, name, controlUrl) = parseDeviceDesc(xml, locationUrl) ?: return null
-            SonosDevice(udn, name, controlUrl)
+            val parsed = parseDeviceDesc(xml, locationUrl) ?: return null
+            SonosDevice(
+                parsed.udn, parsed.name, parsed.avTransportUrl,
+                parsed.renderingControlUrl,
+            )
         } catch (_: Exception) {
             null
         }
@@ -303,7 +376,12 @@ object SonosDlna {
     }
 
     /** POST a SOAP action; returns the response body ("" when empty). Throws on HTTP errors. */
-    private fun soap(controlUrl: String, action: String, bodyXml: String): String {
+    private fun soap(
+        controlUrl: String,
+        action: String,
+        bodyXml: String,
+        service: String = AVTRANSPORT_SERVICE,
+    ): String {
         var conn: HttpURLConnection? = null
         try {
             conn = URL(controlUrl).openConnection() as HttpURLConnection
@@ -313,9 +391,10 @@ object SonosDlna {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
             conn.setRequestProperty(
-                "SOAPACTION", "\"$AVTRANSPORT_SERVICE#$action\""
+                "SOAPACTION", "\"$service#$action\""
             )
-            val payload = buildSoapEnvelope(action, bodyXml).toByteArray(Charsets.UTF_8)
+            val payload = buildSoapEnvelope(action, bodyXml, service)
+                .toByteArray(Charsets.UTF_8)
             conn.outputStream.use { it.write(payload) }
             val code = conn.responseCode
             if (code !in 200..299) {
