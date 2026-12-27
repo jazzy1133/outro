@@ -32,12 +32,9 @@ Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta S
 
 ## Screenshots
 
-<p align="center">
-  <img src="screenshots/phone_home.jpg" width="270" alt="Outro home screen" />
-  <img src="screenshots/phone_nowplaying.jpg" width="270" alt="Outro now playing screen" />
-  <img src="screenshots/phone_settings.jpg" width="270" alt="Outro settings screen" />
-</p>
-
+<table>
+  <tr><td align="center"><img src="screenshots/home.png" width="180" alt="Outro Home screen" /><br /><sub>Home</sub></td><td align="center"><img src="screenshots/library.png" width="180" alt="Outro Library screen" /><br /><sub>Library</sub></td><td align="center"><img src="screenshots/album.png" width="180" alt="Outro Album screen" /><br /><sub>Album</sub></td><td align="center"><img src="screenshots/player.png" width="180" alt="Outro Now Playing screen" /><br /><sub>Now Playing</sub></td><td align="center"><img src="screenshots/queue.png" width="180" alt="Outro Up next screen" /><br /><sub>Up next</sub></td></tr>
+</table>
 
 ## Requirements
 
