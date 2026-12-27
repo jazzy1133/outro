@@ -8,6 +8,12 @@ Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta S
 
 <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.opus.music%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fjazzy1133%2Foutro%22%2C%22author%22%3A%22jazzy1133%22%2C%22name%22%3A%22Outro%22%7D"><img src="assets/badge_obtainium.png" width="161" alt="Get it on Obtainium" /></a>
 
+## Screenshots
+
+| Home | Library | Album | Now Playing | Up next |
+|---|---|---|---|---|
+| <img src="screenshots/home.png" width="180" alt="Outro home screen"> | <img src="screenshots/library.png" width="180" alt="Outro library screen"> | <img src="screenshots/album.png" width="180" alt="Outro album screen"> | <img src="screenshots/player.png" width="180" alt="Outro now playing screen"> | <img src="screenshots/queue.png" width="180" alt="Outro up next queue"> |
+
 ## Features
 
 - **Android Auto** — browse and play your server library from the car
