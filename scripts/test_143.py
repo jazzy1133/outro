@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""Outro 1.4.3-test verification suite — run 2 times before delivery.
+
+Part A: static APK checks (package/version/sdk/permissions/dex/alignment,
+        R8 evidence, splash/icon assets, dex class checklist).
+Part B: feature source checks (1.4.x changes + verified regressions).
+Part C: functional API-contract checks against a mock Navidrome/Subsonic
+        server (incl. getSimilarSongs2, createPlaylist, ReplayGain attrs).
+Parts D..N: JVM unit suites (RAOP/AP2 + all 1.4.x pure-logic suites).
+Part G (in Part A): 1.4.1 startup-crash guard — META-INF/services
+        packaging + Main-dispatcher classes must survive the build.
+"""
+import os, re, subprocess, sys, threading, zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+from urllib.request import urlopen
+from urllib.error import HTTPError
+import xml.etree.ElementTree as ET
+
+ROOT = os.path.expanduser("~/workspace/jazzy")
+APK = os.environ.get("OUTRO_APK", f"{ROOT}/build-manual/apk/outro.apk")
+SRC = f"{ROOT}/app/src/main/java/com/opus/music"
+BT = os.path.expanduser("~/android-sdk/build-tools/34.0.0")
+
+checks = []  # (name, passed, detail)
+
+def check(name, cond, detail=""):
+    checks.append((name, bool(cond), detail))
+
+def read(p):
+    with open(p) as f:
+        return f.read()
+
+def _src(rel):
+    p = f"{SRC}/{rel}"
+    return read(p) if os.path.isfile(p) else ""
+
+def _exists(rel):
+    return os.path.isfile(f"{SRC}/{rel}")
+
+# ---------------- Part A: static APK ----------------
+check("A1 APK file exists", os.path.isfile(APK))
+size = os.path.getsize(APK) if os.path.isfile(APK) else 0
+check("A2 APK size sane (5-40 MB; R8 build is ~8.3 MB)", 5_000_000 <= size <= 40_000_000, f"{size} bytes")
+
+badging = subprocess.run([f"{BT}/aapt2", "dump", "badging", APK],
+                         capture_output=True, text=True).stdout
+check("A3 package com.opus.music", "package: name='com.opus.music'" in badging)
+check("A4 versionName 1.4.3-test", "versionName='1.4.3-test'" in badging)
+check("A5 versionCode 28", "versionCode='28'" in badging)
+check("A6 minSdk 26", "sdkVersion:'26'" in badging)
+check("A7 targetSdk 34", "targetSdkVersion:'34'" in badging)
+check("A8 INTERNET permission", "android.permission.INTERNET" in badging)
+check("A9 FOREGROUND_SERVICE_MEDIA_PLAYBACK permission",
+      "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" in badging)
+check("A10 MODIFY_AUDIO_SETTINGS permission (EQ)",
+      "android.permission.MODIFY_AUDIO_SETTINGS" in badging)
+check("A11 launchable MainActivity",
+      "launchable-activity: name='com.opus.music.MainActivity'" in badging)
+
+zres = subprocess.run([f"{BT}/zipalign", "-c", "4", APK],
+                      capture_output=True, text=True)
+check("A12 zipalign verification passes", zres.returncode == 0)
+
+with zipfile.ZipFile(APK) as z:
+    names = z.namelist()
+dexes = sorted(n for n in names if re.fullmatch(r"classes\d*\.dex", n))
+check("A13 dex files present (>=2 with R8 multidex)", len(dexes) >= 2,
+      f"{dexes}")
+check("A14 AndroidManifest.xml + resources.arsc present",
+      "AndroidManifest.xml" in names and "resources.arsc" in names)
+check("A15 META-INF signature files present",
+      any(n.startswith("META-INF/") and n.endswith((".RSA", ".SF", ".MF")) for n in names))
+check("A16 res/ resources packaged", any(n.startswith("res/") for n in names))
+check("A17 entry count sane", len(names) > 200, f"{len(names)} entries")
+check("A18 automotive_app_desc.xml in APK", "res/xml/automotive_app_desc.xml" in names)
+check("A19 widget layout + info xml in APK",
+      "res/layout/widget_outro.xml" in names and "res/xml/outro_widget_info.xml" in names)
+check("A20 widget drawables in APK",
+      all(n in names for n in ("res/drawable/ic_widget_play.xml", "res/drawable/ic_widget_pause.xml",
+                               "res/drawable/ic_widget_prev.xml", "res/drawable/ic_widget_next.xml")))
+_xmltree = subprocess.run([f"{BT}/aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", APK],
+                          capture_output=True, text=True).stdout
+check("A21 widget receiver declared in manifest",
+      "com.opus.music.widget.OutroWidgetProvider" in _xmltree)
+check("A22 PlayerService in manifest",
+      "com.opus.music.player.PlayerService" in _xmltree)
+
+# --- 1.4.0 packaging: new face assets ---
+check("A23 splash layer drawables in APK (16 layers)",
+      sum(1 for n in names if "splash_" in n and n.endswith(".png")) >= 16,
+      f"{sum(1 for n in names if 'splash_' in n)} splash entries")
+check("A24 1C launcher icons in APK (legacy + adaptive fg)",
+      any("ic_launcher" in n for n in names) and
+      any("ic_launcher_foreground" in n for n in names))
+# R8 evidence: the shrunk build is materially smaller than the last
+# unshrunk 1.4.0-era build (23,231,590 B). If R8 fell back, this fails.
+check("A25 R8 shrink evidence (APK < 23.0 MB)", 0 < size < 23_000_000,
+      f"{size} bytes")
+
+# --- Dex class checklist (R8 must not have eaten reflection targets).
+# Type descriptors live verbatim in each dex's string table, so a byte
+# scan over the raw dex is exact and fast.
+with zipfile.ZipFile(APK) as z:
+    _dex_bytes = b"".join(z.read(d) for d in dexes)
+for _cls in (
+    "Lcom/opus/music/MainActivity;",
+    "Lcom/opus/music/player/PlayerService;",
+    "Lcom/opus/music/player/CrossfadeEngine;",
+    "Lcom/opus/music/network/Song$$serializer;",
+    "Lcom/opus/music/network/ReplayGainInfo$$serializer;",
+    "Lcom/opus/music/cast/OutroCastOptionsProvider;",
+    "Lcom/opus/music/party/PartyServer;",
+    "Lcom/opus/music/party/PartySession;",
+    "Lcom/opus/music/ui/QueueSheetKt",  # no ';': R8 inlined the file class
+    "Lcom/opus/music/ui/SplashScreenKt;",
+    "Landroidx/profileinstaller/ProfileInstaller;",
+    "Landroidx/metrics/performance/JankStats;",
+):
+    check(f"A26 dex contains {_cls}", _cls.encode() in _dex_bytes)
+
+
+# --- 1.4.1 crash guard: ServiceLoader discovery must survive packaging.
+# 1.4.0 crashed at startup: R8 dropped the ANDROID_DETECTED field write,
+# Main-dispatcher discovery fell back to the META-INF/services resource
+# path, and the manual pipeline had never merged those files into the
+# APK. These checks fail loudly if that ever regresses (they FAIL
+# against the broken 1.4.0 APK — that is the negative control).
+with zipfile.ZipFile(APK) as z:
+    _names = z.namelist()
+    _svc_main = ("META-INF/services/kotlinx.coroutines.internal."
+                 "MainDispatcherFactory")
+    _svc_ceh = "META-INF/services/kotlinx.coroutines.CoroutineExceptionHandler"
+    check("G1 services entry for MainDispatcherFactory in APK",
+          _svc_main in _names)
+    _svc_main_txt = (z.read(_svc_main).decode("utf-8", "replace")
+                     if _svc_main in _names else "")
+    check("G2 MainDispatcherFactory names AndroidDispatcherFactory",
+          "kotlinx.coroutines.android.AndroidDispatcherFactory"
+          in _svc_main_txt)
+    check("G3 services entry for CoroutineExceptionHandler in APK",
+          _svc_ceh in _names)
+    _svc_ceh_txt = (z.read(_svc_ceh).decode("utf-8", "replace")
+                    if _svc_ceh in _names else "")
+    check("G4 CoroutineExceptionHandler names AndroidExceptionPreHandler",
+          "kotlinx.coroutines.android.AndroidExceptionPreHandler"
+          in _svc_ceh_txt)
+for _cls in (
+    "Lkotlinx/coroutines/android/AndroidDispatcherFactory;",
+    "Lkotlinx/coroutines/internal/MainDispatcherLoader;",
+    "Lkotlinx/coroutines/internal/MainDispatcherFactory;",
+    "Lkotlinx/coroutines/internal/FastServiceLoader;",
+):
+    check(f"G5 dex contains {_cls}", _cls.encode() in _dex_bytes)
+_bs = read(f"{ROOT}/scripts/manual_build.sh")
+check("G6 build script merges META-INF/services (Step 7b)",
+      "Step 7b: Merge META-INF/services" in _bs)
+
+# ---------------- Part B: feature source checks ----------------
+nav = _src("ui/Nav.kt")
+np = _src("ui/screens/NowPlayingScreen.kt")
+repo = _src("data/SettingsRepository.kt")
+sett = _src("ui/screens/SettingsScreen.kt")
+pm = _src("player/PlayerManager.kt")
+psvc = _src("player/PlayerService.kt")
+theme = _src("ui/theme/Theme.kt")
+tmode = _src("ui/theme/ThemeMode.kt")
+home = _src("ui/screens/HomeScreen.kt")
+det = _src("ui/screens/DetailScreens.kt")
+castm = _src("cast/CastManager.kt")
+manifest = read(os.path.expanduser(f"{ROOT}/app/src/main/AndroidManifest.xml"))
+
+# --- Player structure (kept from 1.2.x, verified against 1.4.0) ---
+check("Q1 NOW_PLAYING is a full-screen dialog destination",
+      "dialog(" in nav and "route = Routes.NOW_PLAYING" in nav and
+      "usePlatformDefaultWidth = false" in nav)
+check("Q2 dialog does not dim the screen behind",
+      "FLAG_DIM_BEHIND" in np and "setDimAmount(0f)" in np)
+check("Q3 drag uses graphicsLayer translation (no layout offset)",
+      ".graphicsLayer { translationY = dragPx.floatValue }" in np)
+check("Q4 ticker position split from static UI state",
+      "distinctUntilChanged()" in _src("ui/vm/PlayerViewModel.kt") and
+      "playbackPosition" in _src("ui/vm/PlayerViewModel.kt"))
+check("Q5 opaque base under artwork background",
+      "Box(Modifier.fillMaxSize().background(bg))" in np)
+check("Q6 speaker button on Now Playing top bar",
+      "SpeakerButton(nav)" in np and "Icons.Filled.Speaker" in np)
+check("Q7 settings section deep link route",
+      '"settings/{section}"' in nav and "initialSection" in sett)
+check("B1 mini-player hidden on NOW_PLAYING route",
+      "currentRoute != Routes.NOW_PLAYING" in nav)
+check("B2 NOW_PLAYING route wired to NowPlayingScreen",
+      "Routes.NOW_PLAYING" in nav and "NowPlayingScreen(nav)" in nav)
+check("B3 mini-player tap still opens full player",
+      "MiniPlayer(onTap" in nav and "Routes.NOW_PLAYING" in nav)
+check("B4 regrouped 8-section settings kept",
+      all(s in sett for s in ("Keep screen on", "Account & server", "Offline & downloads", "Equalizer", "Open-source licenses")))
+check("B5 theme pref (dark|light) kept", "getThemeMode" in repo and "app_theme" in repo)
+check("B6 EQ bridge (enable/preset/bands/apply) kept",
+      all(m in pm for m in ("fun setEqEnabled", "fun setEqPreset", "fun setEqBands", "fun applyEqSettings")))
+check("B7 offline mix toggle/wifi/sync kept",
+      "isOfflineMixEnabled" in repo and "isOfflineMixWifiOnly" in repo)
+check("P1a collapseDrag applied to artwork swipe target",
+      "fun Modifier.collapseDrag" in np and "Modifier.collapseDrag(dragPx" in np)
+check("P1c vertical mixer-style EQ sliders", "vertical EQ slider" in sett)
+check("P2a AutoEQ headphone profiles", "object HeadphoneProfiles" in _src("player/HeadphoneProfiles.kt"))
+check("P2b skip silence pref", 'KEY_SKIP_SILENCE = "skip_silence"' in repo)
+check("P2c volume boost pref", "Volume boost" in repo)
+check("P2d EQ preamp pref", 'KEY_EQ_PREAMP = "eq_preamp"' in repo)
+check("P2e compressor pref", 'KEY_COMPRESSOR = "compressor"' in repo)
+
+# --- Speakers / RAOP (1.2.x regression set, re-verified) ---
+check("P3a1 Sonos DLNA/UPnP transport present", _exists("cast/SonosDlna.kt"))
+check("P3a2 Sonos speaker kind", 'SONOS("Sonos")' in _src("cast/SpeakerMerge.kt"))
+check("P3b1 Chromecast transport present", _exists("cast/ChromecastTransport.kt"))
+check("P3b2 Cast options provider present", _exists("cast/OutroCastOptionsProvider.kt"))
+check("P3b3 Chromecast speaker kind", 'CHROMECAST("Chromecast")' in _src("cast/SpeakerMerge.kt"))
+check("P3c1 all five RAOP sources present",
+      all(_exists(f"cast/raop/{f}") for f in ("AlacEncoder.kt", "RaopCrypto.kt", "RaopConnection.kt",
+                                             "RaopPcmPipeline.kt", "RaopTransport.kt")))
+_raop_crypto = _src("cast/raop/RaopCrypto.kt")
+_m = re.search(r'RSA_AES_KEY_B64\s*=\s*"([^"]+)"', _raop_crypto)
+_blob = _m.group(1) if _m else ""
+check("P3c2 RSA blob present, 344 chars (RSA-2048)", len(_blob) == 344, f"len={len(_blob)}")
+check("P3c3 static RSA blob is a non-empty const", "const val RSA_AES_KEY_B64" in _raop_crypto)
+check("P3c4 AirPlay speaker kind wired", 'AIRPLAY("AirPlay")' in _src("cast/SpeakerMerge.kt"))
+_raop_conn = _src("cast/raop/RaopConnection.kt")
+check("P3c5 SDP uses a=rsaaeskey (not fpaeskey)",
+      "a=rsaaeskey:" in _raop_conn and "a=fpaeskey" not in _raop_conn)
+check("P3c6 SETUP advertises control_port and timing_port",
+      "control_port=" in _raop_conn and "timing_port=" in _raop_conn)
+check("P3c7 UDP sockets bound before SETUP",
+      _raop_conn.find("rtpSocket = DatagramSocket()") < _raop_conn.find('"SETUP"'))
+check("P3c8 standard sender headers on every RTSP request",
+      all(x in _raop_conn for x in ('"User-Agent: "', '"DACP-ID: "', '"Active-Remote: "', '"Client-Instance: "')))
+check("P3c9 no bogus hard-coded Session on ANNOUNCE/SETUP",
+      '"Session" to "1"' not in _raop_conn)
+check("P3c10 real session id parsed from SETUP response",
+      "parseSessionId(resp.headers)" in _raop_conn and "rtspSession = parseSessionId" in _raop_conn)
+check("P3c11 session URI uses sender local IP",
+      "rtsp://$effectiveLocalIp/$sessionId" in _raop_conn)
+check("P3c12 OPTIONS carries static Apple-Challenge",
+      "SdX9kFJVxgKVMFof/Znj4Q" in _raop_conn)
+check("P3c13 Speakers screen shows build version label",
+      '"Outro $versionName"' in sett)
+check("P3c14 local IP refreshed from RTSP socket",
+      "refreshLocalIpFromSocket()" in _raop_conn and "rtsp?.localAddress?.hostAddress" in _raop_conn)
+check("P3c15 rejects 0.0.0.0 / IPv6 for ANNOUNCE URI",
+      "resolveEffectiveIp" in _raop_conn and '":" !in candidate' in _raop_conn)
+check("P3c16 static crypto triple (no runtime RSA)",
+      "RSA_AES_KEY_B64" in _raop_crypto and "generateAesKey" not in _raop_crypto)
+check("P3d1 Speakers settings section", "SpeakersSection" in sett)
+check("P3d2 cast routing in PlayerManager", "CastManager" in pm)
+_raop_logger = _src("cast/raop/RaopLogger.kt")
+_raop_transport = _src("cast/raop/RaopTransport.kt")
+check("E1 RaopLogger.kt present", _exists("cast/raop/RaopLogger.kt"))
+check("E2 logger is pure JVM (no android/coroutines imports)",
+      "import android" not in _raop_logger and "kotlinx.coroutines" not in _raop_logger)
+check("E3 RTSP requests logged", 'RaopLogger.logBlock("RTSP →' in _raop_conn)
+check("E4 RTSP responses logged", 'RaopLogger.logBlock("RTSP ←' in _raop_conn)
+check("E5 response body captured", "val body: String? = null" in _raop_conn and "bodySb" in _raop_conn)
+check("E6 effective local IP logged after socket refresh",
+      "effectiveLocalIp=$effectiveLocalIp" in _raop_conn)
+check("E7 discovery logs host/port + TXT et/am/pw",
+      'et=${txt["et"]}' in _raop_transport and "onServiceResolved" in _raop_transport)
+check("E8 connect failures logged", '"connect FAILED' in _raop_transport)
+check("E9 Speakers screen has log viewer with Copy/Share/Clear",
+      all(x in sett for x in ("RaopLogSection", '"Copy"', '"Share"', '"Clear"')))
+check("F2 discovery stores et on the speaker",
+      'et = txt["et"]' in _raop_transport or "raopEt" in _raop_transport)
+check("F5 FairPlay-only speakers rejected with a clear error",
+      "requires FairPlay" in _raop_transport)
+check("F9 clear RTP skips AES encryption",
+      "if (encryptAudio) RaopCrypto.encryptPayload(frame) else frame" in _raop_conn)
+check("F10 encrypted SDP still the default", "encryptAudio: Boolean = true" in _raop_conn)
+
+# --- Library smarts / Auto / widget / UI (kept) ---
+check("P4a synced lyrics view", _exists("ui/screens/LyricsView.kt") and "LyricsSection" in np)
+check("P4b audiobook controls", _exists("ui/screens/AudiobookControls.kt") and "isCurrentAudiobook" in pm)
+check("P4c internet radio", _exists("ui/screens/RadioScreen.kt"))
+check("P4d genres", _exists("ui/screens/GenresScreen.kt"))
+check("P4e artist biographies", "ArtistBioSection" in det)
+check("P4f personal mixes", _exists("ui/screens/MixesScreen.kt"))
+check("P5a PlayerService is a MediaLibraryService",
+      "MediaLibraryService" in psvc and ": MediaLibraryService()" in psvc)
+check("P5b Auto browse tree (Now Playing + Mixes)",
+      _exists("player/AutoLibrary.kt") and '"Now Playing"' in _src("player/AutoLibrary.kt")
+      and '"Mixes"' in _src("player/AutoLibrary.kt"))
+check("P5c automotive descriptor declares media",
+      'name="media"' in read(f"{ROOT}/app/src/main/res/xml/automotive_app_desc.xml"))
+check("P5d widget provider + updater present",
+      _exists("widget/OutroWidgetProvider.kt") and _exists("widget/WidgetUpdater.kt"))
+check("P5e widget taps drive PlayerService actions",
+      "onStartCommand" in psvc and "ACTION_TOGGLE" in psvc
+      and "ACTION_NEXT" in psvc and "ACTION_PREV" in psvc)
+check("P6a blurred artwork background", ".blur(" in np)
+check("P6c dynamic color pref + Material You schemes",
+      "isDynamicColor" in repo and "dynamicDarkColorScheme" in theme and "setDynamic" in tmode)
+check("P6d haptics on collapse/transport/queue",
+      "LocalHapticFeedback" in np and np.count("performHapticFeedback") >= 4)
+check("P6g selectable player layouts", "getPlayerLayout" in repo and '"immersive"' in np)
+check("P6h Home personal rails", '"Jump back in"' in home and '"Heavy rotation"' in home)
+check("P6i artist top songs", "ArtistTopSongs" in det)
+check("P6j shared SongMeta.toSong()", "fun SongMeta.toSong()" in _src("data/StatsRepository.kt"))
+check("V1 About version from PackageManager", "versionName" in sett and "Outro 1.4.1" not in sett)
+
+# ================= 1.4.0 NEW (N-series) =================
+# A — new face
+check("N-A1 splash composable + reveal table", _exists("ui/SplashScreen.kt") and "REVEALS" in _src("ui/SplashScreen.kt"))
+check("N-A2 splash resolves drawables by name (no app R on classpath)",
+      "getIdentifier" in _src("ui/SplashScreen.kt"))
+check("N-A3 welcome screen exact wording",
+      all(x in _src("ui/screens/WelcomeScreen.kt") for x in (
+          "Your music. Your server. Your player.",
+          "Free and open source. Your library stays yours.", "Get started")))
+check("N-A4 nav gates: splash only post-setup, welcome pre-setup",
+      "splashDone" in nav and "welcomeDone" in nav)
+check("N-A5 theme window background is the icon navy",
+      "#100A31" in read(f"{ROOT}/app/src/main/res/values/themes.xml"))
+check("N-A6 splash generator script kept", os.path.isfile(f"{ROOT}/scripts/make_splash_assets.py"))
+check("N-A7 icon generator script kept", os.path.isfile(f"{ROOT}/scripts/make_icons.py"))
+# B — lyrics
+_lyr = _src("lyrics/LyricsRepository.kt")
+check("N-B1 LRCLIB /api/search fallback wired", "/api/search" in _lyr and "LrclibMatcher" in _lyr)
+check("N-B2 plain/none results get a TTL (no permanent caching)", "TTL" in _lyr)
+check("N-B3 matcher is pure JVM", "import android" not in _src("lyrics/LrclibMatcher.kt"))
+# C — perf
+check("N-C1 R8 rules file with serialization keeps",
+      os.path.isfile(f"{ROOT}/scripts/r8-rules.pro") and
+      "kotlinx.serialization" in read(f"{ROOT}/scripts/r8-rules.pro"))
+check("N-C2 build script has the R8 step with fallback",
+      "Step 6b: R8 shrink" in read(f"{ROOT}/scripts/manual_build.sh") and
+      "falling back" in read(f"{ROOT}/scripts/manual_build.sh"))
+check("N-C3 JankStats behind the settings flag",
+      _exists("ui/JankStatsTracker.kt") and "isJankStatsEnabled" in _src("ui/JankStatsTracker.kt")
+      and "JankStatsTracker" in _src("MainActivity.kt"))
+check("N-C4 position isolation: playbackPosition flow + MiniProgressLeaf",
+      "playbackPosition" in _src("ui/vm/PlayerViewModel.kt") and "MiniProgressLeaf" in _src("ui/Components.kt"))
+check("N-C5 sized artwork requests in CoverArt",
+      "ImageRequest" in _src("ui/Components.kt"))
+check("N-C6 Song is @Immutable with RG/sample fields",
+      "runtime.Immutable" in _src("network/Models.kt") and "replayGain" in _src("network/Models.kt")
+      and "sampleRate" in _src("network/Models.kt") and "bitDepth" in _src("network/Models.kt"))
+check("N-C7 baseline profile deferred-with-reason doc",
+      os.path.isfile(os.path.expanduser("~/workspace/outro/docs/baseline-prof-rules.txt")))
+# D — feel
+check("N-D1 queue is a detented sheet composable",
+      _exists("ui/QueueSheet.kt") and "fun QueueSheet" in _src("ui/QueueSheet.kt"))
+check("N-D2 queue sheet swipe actions + long-press reorder",
+      "SwipeToDismissBox" in _src("ui/QueueSheet.kt") and
+      "detectDragGesturesAfterLongPress" in _src("ui/QueueSheet.kt"))
+check("N-D3 PlayerManager.insertAt (sheet undo primitive)", "fun insertAt(" in pm)
+check("N-D4 soft fades: engine owns softGain; pause/resume/seek/skip route through it",
+      "softGain" in _src("player/CrossfadeEngine.kt") and "fadeOutAndPause" in _src("player/CrossfadeEngine.kt")
+      and "softSkip" in pm and "seekDip" in pm)
+check("N-D5 predictive back drives the morph drag",
+      "PredictiveBackHandler" in np)
+check("N-D6 artwork palette accents (pure math + cache)",
+      "PaletteMath" in _src("ui/ArtworkPalette.kt") and "rememberArtworkAccent" in np)
+check("N-D7 reduce-motion setting + system animator honouring",
+      "isReduceMotion" in repo and "areAnimatorsEnabled" in _src("ui/Motion.kt"))
+check("N-D8 growing scrubber + haptics in SeekBarLeaf",
+      "SeekBarLeaf" in np and "HapticFeedbackType" in np)
+# E — small wins
+check("N-E1 truthful quality badge (only reported fields)", "kbps" in np and "kHz" in np)
+check("N-E2 next-track pre-cache on the helper player",
+      "fun preloadNext()" in _src("player/CrossfadeEngine.kt"))
+check("N-E3 full-screen lyrics dialog", "FullLyricsDialog" in _src("ui/screens/LyricsView.kt"))
+# F — later group
+check("N-F1 ReplayGain: math + engine gain + service provider + setting",
+      "object ReplayGainMath" in _src("player/ReplayGainMath.kt")
+      and "rgGain" in _src("player/CrossfadeEngine.kt")
+      and "replayGainFor" in psvc and "getReplayGainMode" in repo)
+check("N-F2 waveform: math + repository + seekbar slot + visualizer",
+      "object WaveformMath" in _src("player/WaveformMath.kt")
+      and _exists("player/WaveformRepository.kt")
+      and "WaveformRepository" in np and "ContourVisualizer" in np)
+check("N-F3 offline write-back: outbox + VM hooks",
+      _exists("data/WriteBackQueue.kt") and "class Outbox" in _src("data/WriteBackQueue.kt")
+      and "enqueueScrobble" in _src("ui/vm/PlayerViewModel.kt")
+      and "enqueueStar" in _src("ui/vm/PlayerViewModel.kt"))
+# G — TBART port
+check("N-G1 ALAC single combined element (FRAME_BYTES 1412)",
+      "1412" in _src("cast/raop/AlacEncoder.kt"))
+check("N-G2 RAOP sync via control port; timing origination gone",
+      "controlPort" in _raop_conn)
+check("N-G3 discovery merge keeps raopPort/raopEt end-to-end",
+      "raopPort" in _src("cast/SpeakerMerge.kt") and "raopEt" in _src("cast/SpeakerMerge.kt")
+      and "sp.raopPort" in _raop_transport and "sp.raopEt" in _raop_transport)
+check("N-G4 Cast missing-Play-services log latch", "CastModuleLatch" in castm or
+      "latch" in _src("cast/CastManager.kt").lower())
+# H — party update
+_ps = _src("party/PartyServer.kt")
+_psess = _src("party/PartySession.kt")
+check("N-H1 recommendations on session + similar-songs repo + API",
+      "fun recommendations" in _psess and "similarSongs" in _src("data/MusicRepository.kt"))
+check("N-H2 Auto-DJ: session top-up + policy pure function",
+      "maybeAutoDj" in _psess and "autoDjShortfall" in _src("party/PartyPolicy.kt"))
+check("N-H3 guest identity by token (guestKey), not raw IP",
+      "guestKey" in _ps and "castVote" in _src("party/PartyPolicy.kt"))
+check("N-H4 duplicate add becomes a vote", "Already queued" in _ps)
+check("N-H5 played tonight + save as playlist",
+      "saveAsPlaylist" in _psess and "createPlaylist" in _src("network/Api.kt"))
+check("N-H6 join by code: code page + code on host screen",
+      "CODE_PAGE" in _ps and "partyCode" in _psess)
+check("N-H7 guest reactions + progress in state",
+      "/api/react" in _ps and "positionSec" in _ps)
+check("N-H8 host controls panel on PartyScreen",
+      "Auto-DJ" in _src("ui/screens/PartyScreen.kt") and "Save the party" in _src("ui/screens/PartyScreen.kt"))
+check("N-H9 guest page: suggest route + name field",
+      "/api/suggest" in _ps and "/api/name" in _ps and "outro_guest" in _ps)
+
+# ---------------- Part C: mock Navidrome functional ----------------
+OK = ('<subsonic-response xmlns="http://subsonic.org/restapi" '
+      'status="ok" version="1.16.1">%s</subsonic-response>')
+FAIL = ('<subsonic-response xmlns="http://subsonic.org/restapi" '
+        'status="failed" version="1.16.1"><error code="40" message="auth"/></subsonic-response>')
+
+def authed(q):
+    return "u" in q and ("p" in q or ("t" in q and "s" in q))
+
+class Mock(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        ep = u.path.rsplit("/", 1)[-1]
+        if not authed(q):
+            body, ct, code = FAIL, "text/xml", 200
+        elif ep == "ping":
+            body, ct, code = OK % "", "text/xml", 200
+        elif ep == "getArtists":
+            body = OK % ('<artists><index name="A"><artist id="ar1" name="Test Artist" '
+                         'albumCount="2"/></index></artists>'); ct, code = "text/xml", 200
+        elif ep == "getArtist":
+            body = OK % ('<artist id="ar1" name="Test Artist"><album id="al1" name="Test Album" '
+                         'songCount="3"/></artist>'); ct, code = "text/xml", 200
+        elif ep == "getAlbumList":
+            body = OK % ('<albumList><album id="al1" name="Test Album" artist="Test Artist" '
+                         'coverArt="ca1"/></albumList>'); ct, code = "text/xml", 200
+        elif ep == "getAlbum":
+            body = OK % ('<album id="al1" name="Test Album"><song id="s1" title="Track One" '
+                         'duration="210" track="1" contentType="audio/mpeg" bitRate="320" '
+                         'samplingRate="48000" bitDepth="24" suffix="flac">'
+                         '<replayGain trackGain="-7.21" trackPeak="0.98" albumGain="-8.02" albumPeak="0.99"/>'
+                         '</song><song id="s2" title="Track Two" duration="180" track="2"/></album>')
+            ct, code = "text/xml", 200
+        elif ep == "getSong":
+            body = OK % ('<song id="s1" title="Track One" duration="210" bitRate="320" '
+                         'samplingRate="48000" bitDepth="24" suffix="flac">'
+                         '<replayGain trackGain="-7.21" trackPeak="0.98"/></song>')
+            ct, code = "text/xml", 200
+        elif ep == "search3":
+            body = OK % ('<searchResult3><artist id="ar1" name="Test Artist"/>'
+                         '<album id="al1" name="Test Album"/>'
+                         '<song id="s1" title="Track One"/></searchResult3>'); ct, code = "text/xml", 200
+        elif ep == "getStarred":
+            body = OK % ('<starred><song id="s1" title="Track One" starred="2026-01-01"/></starred>'); ct, code = "text/xml", 200
+        elif ep == "getPlaylists":
+            body = OK % ('<playlists><playlist id="p1" name="Faves" songCount="5"/></playlists>'); ct, code = "text/xml", 200
+        elif ep == "getPlaylist":
+            body = OK % ('<playlist id="p1" name="Faves"><entry id="s1" title="Track One"/>'
+                         '</playlist>'); ct, code = "text/xml", 200
+        elif ep == "getRandomSongs":
+            body = OK % ('<randomSongs><song id="s9" title="Random Hit" duration="200"/>'
+                         '</randomSongs>'); ct, code = "text/xml", 200
+        elif ep == "getUser":
+            body = OK % ('<user username="tester" scrobblingEnabled="true" adminRole="true"/>'); ct, code = "text/xml", 200
+        elif ep == "getSimilarSongs2":
+            body = OK % ('<similarSongs2><song id="s7" title="Kindred Track" duration="190"/>'
+                         '<song id="s8" title="Second Cousin" duration="205"/></similarSongs2>')
+            ct, code = "text/xml", 200
+        elif ep == "createPlaylist":
+            body = OK % ('<playlist id="p9" name="Party" songCount="2"/>'); ct, code = "text/xml", 200
+        elif ep in ("star", "unstar", "scrobble"):
+            body, ct, code = OK % "", "text/xml", 200
+        elif ep == "stream":
+            body, ct, code = b"ID3" + b"\x00" * 4096, "audio/mpeg", 200
+        elif ep == "getCoverArt":
+            body, ct, code = b"\x89PNG" + b"\x00" * 2048, "image/png", 200
+        else:
+            body, ct, code = "not found", "text/plain", 404
+        if isinstance(body, str): body = body.encode()
+        self.send_response(code); self.send_header("Content-Type", ct)
+        self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+
+srv = HTTPServer(("127.0.0.1", 0), Mock)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+BASE = f"http://127.0.0.1:{port}/rest"
+AUTH = "u=tester&t=abc123&s=deadbeef&v=1.16.1&c=outro&f=xml"
+
+def get(ep, auth=True):
+    url = f"{BASE}/{ep}?{AUTH}" if auth else f"{BASE}/{ep}"
+    try:
+        with urlopen(url, timeout=10) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "")
+    except HTTPError as e:
+        return e.code, e.read(), ""
+
+def xml_ok(body, xpath):
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return False
+    ns = {"s": "http://subsonic.org/restapi"}
+    return (root.attrib.get("status") == "ok"
+            and root.find(xpath, ns) is not None)
+
+endpoints = [
+    ("ping", ".", "C1 ping returns ok"),
+    ("getArtists", "./s:artists/s:index/s:artist", "C2 getArtists artist tree"),
+    ("getArtist", "./s:artist/s:album", "C3 getArtist album children"),
+    ("getAlbumList", "./s:albumList/s:album", "C4 getAlbumList album children"),
+    ("getAlbum", "./s:album/s:song", "C5 getAlbum song children w/ attrs"),
+    ("search3", "./s:searchResult3", "C6 search3 result wrapper"),
+    ("getStarred", "./s:starred", "C7 getStarred wrapper"),
+    ("getPlaylists", "./s:playlists/s:playlist", "C8 getPlaylists playlist"),
+    ("getPlaylist", "./s:playlist/s:entry", "C9 getPlaylist entries"),
+    ("getRandomSongs", "./s:randomSongs/s:song", "C10 getRandomSongs songs"),
+    ("getUser", "./s:user", "C11 getUser element"),
+    ("getSimilarSongs2", "./s:similarSongs2/s:song", "C18 getSimilarSongs2 songs (party H1)"),
+    ("createPlaylist", "./s:playlist", "C19 createPlaylist returns playlist (party H5)"),
+]
+for ep, xp, label in endpoints:
+    st, body, ct = get(ep)
+    check(label, st == 200 and "xml" in ct and xml_ok(body, xp),
+          f"http={st} ct={ct}")
+
+st, body, _ = get("star");   check("C12 star returns ok", st == 200 and b'status="ok"' in body)
+st, body, _ = get("unstar"); check("C13 unstar returns ok", st == 200 and b'status="ok"' in body)
+st, body, _ = get("scrobble"); check("C14 scrobble returns ok", st == 200 and b'status="ok"' in body)
+st, body, ct = get("stream")
+check("C15 stream returns audio bytes", st == 200 and "audio" in ct and len(body) > 1024, f"{len(body)} bytes")
+st, body, ct = get("getCoverArt")
+check("C16 getCoverArt returns image bytes", st == 200 and "image" in ct and len(body) > 512, f"{len(body)} bytes")
+st, body, _ = get("ping", auth=False)
+check("C17 unauthenticated ping rejected", b'status="failed"' in body)
+# ReplayGain contract (F1): the server fields the model parses.
+st, body, _ = get("getSong")
+check("C20 song carries replayGain + samplingRate + bitDepth",
+      st == 200 and b"replayGain" in body and b'trackGain="-7.21"' in body
+      and b'samplingRate="48000"' in body and b'bitDepth="24"' in body)
+
+srv.shutdown()
+
+# ---------------- JVM unit suites ----------------
+import shutil as _shutil
+_jdk = os.path.expanduser("~/jdk/jdk-17.0.20.1+1")
+_kotlinc = os.path.expanduser("~/kotlinc/kotlin-2.1.0/kotlinc/bin/kotlinc")
+_stdlib = os.path.expanduser("~/kotlinc/kotlin-2.1.0/kotlinc/lib/kotlin-stdlib.jar")
+_env = dict(os.environ, JAVA_HOME=_jdk,
+            PATH=_jdk + "/bin:" + os.environ.get("PATH", ""))
+_TD = f"{ROOT}/build-manual/test140"
+_APPJAR = f"{ROOT}/build-manual/app-classes.jar"
+_L = f"{ROOT}/libs/org.jetbrains.kotlinx"
+_SERJSON = (f"{_L}/kotlinx-serialization-json-jvm/1.7.3/"
+            "kotlinx-serialization-json-jvm-1.7.3.jar")
+_SERCORE = (f"{_L}/kotlinx-serialization-core-jvm/1.6.3/"
+            "kotlinx-serialization-core-jvm-1.6.3.jar")
+_CORJAR = subprocess.run(
+    ["bash", "-c",
+     f"ls {_L}/kotlinx-coroutines-core-jvm/*/kotlinx-coroutines-core-jvm-*.jar | grep -v sources | head -1"],
+    capture_output=True, text=True).stdout.strip()
+
+def jvm_suite(tag, test, sources, main, marker, extra_cp=""):
+    out = f"{_TD}/{tag}"
+    _shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out, exist_ok=True)
+    args = [_kotlinc, f"scripts/{test}"] + \
+        [f"app/src/main/java/com/opus/music/{s}" for s in sources]
+    if extra_cp:
+        args += ["-cp", extra_cp]
+    args += ["-d", f"{out}/out.jar"]
+    cr = subprocess.run(args, capture_output=True, text=True,
+                        cwd=ROOT, env=_env, timeout=420)
+    check(f"{tag}1 {test} compiles", cr.returncode == 0,
+          cr.stderr[:300] if cr.returncode else "")
+    if cr.returncode != 0:
+        check(f"{tag}2 {test} passes on JVM", False, "compile failed")
+        return
+    rcp = ":".join(x for x in [f"{out}/out.jar", _stdlib, extra_cp] if x)
+    rr = subprocess.run(["java", "-cp", rcp, main],
+                        capture_output=True, text=True, env=_env, timeout=240)
+    ok = rr.returncode == 0 and marker in rr.stdout
+    check(f"{tag}2 {test} passes on JVM", ok,
+          (rr.stdout + rr.stderr)[-500:] if not ok else "")
+
+_RAOP4 = ["cast/raop/RaopConnection.kt", "cast/raop/RaopCrypto.kt",
+          "cast/raop/AlacEncoder.kt", "cast/raop/RaopLogger.kt"]
+jvm_suite("D", "unit_tests_raop_handshake.kt", _RAOP4,
+          "Unit_tests_raop_handshakeKt", "ALL RAOP HANDSHAKE CHECKS PASSED")
+jvm_suite("E", "unit_tests_raop_logger.kt", ["cast/raop/RaopLogger.kt"],
+          "Unit_tests_raop_loggerKt", "ALL RAOP LOGGER CHECKS PASSED")
+jvm_suite("F", "unit_tests_ap2.kt",
+          ["cast/ap2/Tlv8.kt", "cast/ap2/Hkdf.kt", "cast/ap2/SrpClient.kt",
+           "cast/ap2/ChaCha20Poly1305.kt", "cast/ap2/Ap2Channel.kt",
+           "cast/ap2/AlacFrame.kt", "cast/ap2/Ap2AudioPackets.kt",
+           "cast/ap2/BplistReader.kt", "cast/ap2/BplistWriter.kt"],
+          "Unit_tests_ap2Kt", "ALL AP2 CHECKS PASSED")
+jvm_suite("G", "unit_tests_alac_cpe.kt", ["cast/raop/AlacEncoder.kt"],
+          "Unit_tests_alac_cpeKt", "ALL ALAC CPE CHECKS PASSED")
+jvm_suite("H", "unit_tests_raop_kodi.kt", _RAOP4,
+          "Unit_tests_raop_kodiKt", "ALL RAOP KODI CHECKS PASSED")
+jvm_suite("I", "unit_tests_speaker_merge.kt", ["cast/SpeakerMerge.kt"],
+          "Unit_tests_speaker_mergeKt", "ALL SPEAKER MERGE CHECKS PASSED")
+jvm_suite("J", "unit_tests_lrclib_matcher.kt", ["lyrics/LrclibMatcher.kt"],
+          "Unit_tests_lrclib_matcherKt", "ALL LRCLIB MATCHER CHECKS PASSED")
+jvm_suite("K", "unit_tests_party_policy.kt", ["party/PartyPolicy.kt"],
+          "Unit_tests_party_policyKt", "ALL PARTY POLICY CHECKS PASSED")
+jvm_suite("L", "unit_tests_replaygain_waveform.kt",
+          ["player/ReplayGainMath.kt", "player/WaveformMath.kt"],
+          "Unit_tests_replaygain_waveformKt", "ALL REPLAYGAIN + WAVEFORM CHECKS PASSED", extra_cp=_APPJAR)
+jvm_suite("M", "unit_tests_writeback.kt", [],
+          "Unit_tests_writebackKt", "0 failed",
+          extra_cp=f"{_APPJAR}:{_SERJSON}:{_SERCORE}:{_CORJAR}")
+jvm_suite("N", "unit_tests_palette.kt", [],
+          "Unit_tests_paletteKt", "0 failed", extra_cp=_APPJAR)
+
+
+# ---------------- 1.4.3 cleanup bundle ----------------
+sett = _src("ui/screens/SettingsScreen.kt")
+pm = _src("player/PlayerManager.kt")
+dl = _src("data/DownloadRepository.kt")
+party = _src("party/PartyServer.kt") + _src("party/PartySession.kt")
+check("Z1 auto-download decoupled scope", "downloadScope" in pm and "autoDownloadJobs" in pm)
+check("Z2 storage cap setting default 5GB", "getAutoDownloadCapGb" in _src("data/SettingsRepository.kt") and "Auto-download storage limit" in sett)
+check("Z3 cap never manual (policy)", "Manual downloads are NEVER" in _src("data/DownloadPolicy.kt") and "auto: Boolean = false" in dl)
+check("Z4 download validation", "DownloadPolicy.validate" in dl and "safeId" in dl)
+check("Z5 party code-gate all api", 'uri.startsWith("/api/") && !isAuthorized' in party and "searchSemaphore" in party)
+check("Z6 scrobble epoch", "music.scrobble(prev, startedAt)" in pm or "music.scrobble(prev, startedAt)" in _src("ui/vm/PlayerViewModel.kt"))
+check("Z7 DynamicsProcessing API28 guard", "SDK_INT < 28" in _src("player/SoundEffects.kt") and "CompressorApi28" in _src("player/SoundEffects.kt"))
+check("Z8 stream retry", "retryPlayback" in pm and "needsReprepare" in pm)
+check("Z9 settings 8 sections", all(s in sett for s in ["Account & server","Appearance","Playback","Sound & equalizer","Offline & downloads","Speakers & casting","Gestures","About & help"]))
+check("Z10 settings aliases", "normalizeSettingsSection" in sett and '"library" -> "offline"' in sett)
+# registry sync: every registry title appears as row text outside registry block
+reg_block = sett[sett.index("val SETTINGS_REGISTRY"):sett.index("fun normalizeSettingsSection")]
+titles = re.findall(r'SettingEntry\("([^"]+)"', reg_block)
+outside = sett.replace(reg_block, "") + _src("data/SwipeActions.kt")
+missing = [x for x in titles if f'"{x}"' not in outside]
+check("Z11 settings registry sync (~45)", len(titles) >= 40 and not missing, f"{len(titles)} entries missing={missing}")
+check("Z12 search synonyms eq/wifi/cast", all(k in reg_block for k in ["eq equalizer", "wifi", "chromecast"]))
+check("Z13 switch/option semantics", "SettingsSwitchRow" in sett and "Role.Switch" in sett and "Role.RadioButton" in sett and "selectableGroup" in sett)
+check("Z14 EQ slider semantics", "progressBarRangeInfo" in sett and "setProgress" in sett)
+theme = _src("ui/theme/Theme.kt")
+check("Z15 theme tokens complete", all(k in theme for k in ["surfaceContainerLowest","outlineVariant","inverseSurface","secondaryContainer","tertiary","Shapes("]))
+check("Z16 update checker stable-only", "jazzy1133/outro" in _src("data/UpdateChecker.kt") and "prerelease" in _src("data/UpdateChecker.kt"))
+# version compare mirror
+def parse_v(s):
+    core=s.strip().lstrip('v').split('-')[0]
+    return [int(x) for x in core.split('.')] if core and all(x.isdigit() for x in core.split('.')) else None
+def cmp_v(a,b):
+    pa,pb=parse_v(a),parse_v(b); n=max(len(pa),len(pb))
+    for i in range(n):
+        d=(pa[i] if i<len(pa) else 0)-(pb[i] if i<len(pb) else 0)
+        if d: return d
+    return 0
+check("Z17 version compare", cmp_v("v1.4.3","1.4.3-test")==0 and cmp_v("1.5.0","1.4.9")>0 and cmp_v("1.4.2","1.4.3")<0)
+check("Z18 recent searches", "getRecentSearches" in _src("data/SettingsRepository.kt") and "Recent searches" in _src("ui/screens/SearchScreen.kt"))
+check("Z19 artwork buckets+cache keys", "placeholderMemoryCacheKey" in _src("ui/Components.kt") and "1024" in _src("network/SubsonicClient.kt"))
+check("Z20 collectAsStateWithLifecycle", "collectAsStateWithLifecycle" in _src("ui/Components.kt"))
+check("Z21 nav transitions", "tween(220)" in _src("ui/Nav.kt") and "tween(150)" in _src("ui/Nav.kt"))
+check("Z22 baseline profile in APK", "assets/dexopt/baseline.prof" in names, f"{[n for n in names if 'dexopt' in n]}")
+check("Z23 profileinstaller manifest", "ProfileInstallReceiver" in _xmltree and "androidx-startup" in _xmltree)
+mono = read(f"{ROOT}/app/src/main/res/drawable/ic_launcher_monochrome.xml")
+check("Z24 monochrome vinyl O not note", "evenOdd" in mono and "M12,3v10.55" not in mono)
+check("Z25 duplicate-id keys", '"$i-${it.id}"' in _src("ui/screens/LibraryScreen.kt"))
+check("Z26 account teardown", "clearQueueAndStop" in sett and "PartySession.stop" in sett)
+check("Z27 playlist edit APIs", "updatePlaylist" in _src("network/Api.kt") and "deletePlaylist" in _src("network/Api.kt"))
+for feat in [b"Check for updates", b"Auto-download storage limit", b"Search settings", b"Tell the server what I played"]:
+    check(f"Z28 dex feature {feat.decode()}", feat in _dex_bytes)
+jvm_suite("O", "unit_tests_143.kt", ["data/DownloadPolicy.kt"],
+          "Unit_tests_143Kt", "ALL 143 CHECKS PASSED")
+
+# ---------------- report ----------------
+passed = sum(1 for _, ok, _ in checks if ok)
+failed = [(n, d) for n, ok, d in checks if not ok]
+print(f"RESULT: {passed}/{len(checks)} checks passed")
+for n, d in failed:
+    print(f"  FAIL: {n} {d}")
+sys.exit(0 if not failed else 1)

@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
+import com.opus.music.ui.AdaptiveFlowRow
 import com.opus.music.ui.AppRouter
 import com.opus.music.ui.cascadeItem
 import com.opus.music.ui.CoverArt
@@ -104,7 +105,7 @@ fun LibraryScreen(nav: NavController) {
     val vm: LibraryViewModel = viewModel()
     var section by remember { mutableStateOf<String?>(null) }
     val tab = when (section) {
-        "artists" -> 0; "albums" -> 1; "playlists" -> 2; "favorites" -> 3
+        "artists" -> 0; "albums" -> 1; "playlists" -> 2; "favorites" -> 3; "songs" -> 4
         else -> -1
     }
     val pendingSection by AppRouter.pendingLibrarySection
@@ -189,29 +190,36 @@ fun LibraryScreen(nav: NavController) {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // AdaptiveFlowRow (1.4.9): wraps whole actions to the next
+            // line on narrow screens / large fonts instead of squeezing
+            // "+ New playlist" into vertical letter-by-letter text.
+            AdaptiveFlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
             ) {
                 FilterChip(
                     selected = downloadedOnly,
                     onClick = { downloadedOnly = !downloadedOnly },
-                    label = { Text("Downloaded only") }
+                    label = { Text("Downloaded only", maxLines = 1, softWrap = false) }
                 )
-                Spacer(Modifier.weight(1f))
-                if (tab in 0..2) {
+                if (tab in 0..2 || tab == 4) {
                     Column {
                         TextButton(onClick = { sortMenu = true }) {
                             Icon(Icons.Filled.Sort, null, modifier = Modifier.padding(end = 6.dp))
                             Text(when (tab) {
                                 0 -> if (artistSort == "za") "Z–A" else "A–Z"
                                 2 -> if (playlistSort == "updated") "Recently updated" else "Name"
+                                4 -> SONG_SORT_OPTIONS.firstOrNull { it.first == vm.songSort }?.second ?: "Title"
                                 else -> albumSortLabel(vm.albumSort)
-                            })
+                            }, maxLines = 1, softWrap = false)
                         }
                         DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                             when (tab) {
+                                4 -> SONG_SORT_OPTIONS.forEach { (v, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label + if (vm.songSort == v) "  ✓" else "") },
+                                        onClick = { sortMenu = false; vm.changeSongSort(v) }
+                                    )
+                                }
                                 0 -> listOf("az" to "A–Z", "za" to "Z–A").forEach { (v, label) ->
                                     DropdownMenuItem(
                                         text = { Text(label + if (artistSort == v) "  ✓" else "") },
@@ -253,7 +261,7 @@ fun LibraryScreen(nav: NavController) {
                 if (tab == 2) {
                     TextButton(onClick = { showCreatePlaylist = true }) {
                         Icon(Icons.Filled.Add, null, modifier = Modifier.padding(end = 6.dp))
-                        Text("New playlist")
+                        Text("New playlist", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -265,13 +273,15 @@ fun LibraryScreen(nav: NavController) {
                             val names = downloads.mapNotNull { it.artist?.lowercase() }.toSet()
                             allArtists.filter { it.name.lowercase() in names }
                         }
-                        val artists = if (artistSort == "za")
-                            filteredArtists.sortedByDescending { it.name.lowercase() }
-                        else filteredArtists.sortedBy { it.name.lowercase() }
+                        val artists = remember(filteredArtists, artistSort) {
+                            if (artistSort == "za")
+                                filteredArtists.sortedByDescending { it.name.lowercase() }
+                            else filteredArtists.sortedBy { it.name.lowercase() }
+                        }
                         if (artists.isEmpty()) {
                             EmptyBox(if (downloadedOnly) "No downloaded artists yet." else "No artists found.")
                         } else
-                        LazyColumn { itemsIndexed(artists, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "artist" }) { _, it -> ArtistRow(it) { nav.navigate(Routes.artist(it.id)) } } }
+                        LazyColumn { itemsIndexed(artists, key = { _, it -> it.id }, contentType = { _, _ -> "artist" }) { _, it -> ArtistRow(it) { nav.navigate(Routes.artist(it.id)) } } }
                     })
                 1 -> LibraryList(vm.albums, onRetry = vm::refresh,
                     empty = "No albums found.",
@@ -304,7 +314,7 @@ fun LibraryScreen(nav: NavController) {
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            gridItemsIndexed(albums, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "album" }) { _, it ->
+                            gridItemsIndexed(albums, key = { _, it -> it.id }, contentType = { _, _ -> "album" }) { _, it ->
                                 AlbumCard(
                                     it,
                                     onClick = { nav.navigate(Routes.album(it.id)) },
@@ -329,9 +339,11 @@ fun LibraryScreen(nav: NavController) {
                             val pinned = Graph.settings.pinnedPlaylistIds()
                             allPlaylists.filter { it.id in pinned }
                         }
-                        val playlists = if (playlistSort == "updated")
-                            filteredPlaylists.sortedByDescending { it.changed ?: it.created ?: "" }
-                        else filteredPlaylists.sortedBy { it.name.lowercase() }
+                        val playlists = remember(filteredPlaylists, playlistSort) {
+                            if (playlistSort == "updated")
+                                filteredPlaylists.sortedByDescending { it.changed ?: it.created ?: "" }
+                            else filteredPlaylists.sortedBy { it.name.lowercase() }
+                        }
                         if (playlists.isEmpty()) {
                             EmptyBox(
                                 if (downloadedOnly)
@@ -341,7 +353,7 @@ fun LibraryScreen(nav: NavController) {
                                 onAction = if (downloadedOnly) null else ({ showCreatePlaylist = true })
                             )
                         } else
-                        LazyColumn { itemsIndexed(playlists, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "playlist" }) { _, it -> PlaylistRow(it) { nav.navigate(Routes.playlist(it.id)) } } }
+                        LazyColumn { itemsIndexed(playlists, key = { _, it -> it.id }, contentType = { _, _ -> "playlist" }) { _, it -> PlaylistRow(it) { nav.navigate(Routes.playlist(it.id)) } } }
                     })
                 3 -> {
                     when (val lovedState = vm.loved) {
@@ -380,7 +392,7 @@ fun LibraryScreen(nav: NavController) {
                                                 }) {
                                                     Icon(Icons.Filled.PlayArrow, null,
                                                         modifier = Modifier.padding(end = 8.dp))
-                                                    Text("Play")
+                                                    Text("Play", maxLines = 1, softWrap = false)
                                                 }
                                                 OutlinedButton(onClick = {
                                                     PlayerManager.playSongs(
@@ -389,11 +401,11 @@ fun LibraryScreen(nav: NavController) {
                                                 }) {
                                                     Icon(Icons.Filled.Shuffle, null,
                                                         modifier = Modifier.padding(end = 8.dp))
-                                                    Text("Shuffle")
+                                                    Text("Shuffle", maxLines = 1, softWrap = false)
                                                 }
                                             }
                                         }
-                                        itemsIndexed(songs, key = { i, it -> "loved-$i-${it.id}" },
+                                        itemsIndexed(songs, key = { _, it -> "loved-${it.id}" },
                                             contentType = { _, _ -> "song" }) { _, song ->
                                             SongRow(
                                                 song = song,
@@ -413,7 +425,7 @@ fun LibraryScreen(nav: NavController) {
                                     }
                                     if (lovedAlbums.isNotEmpty()) {
                                         item { SectionHeader("Loved albums") }
-                                        itemsIndexed(lovedAlbums, key = { i, it -> "la-$i-${it.id}" },
+                                        itemsIndexed(lovedAlbums, key = { _, it -> "la-${it.id}" },
                                             contentType = { _, _ -> "album" }) { _, album ->
                                             Row(
                                                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
@@ -425,7 +437,7 @@ fun LibraryScreen(nav: NavController) {
                                     }
                                     if (lovedArtists.isNotEmpty()) {
                                         item { SectionHeader("Loved artists") }
-                                        itemsIndexed(lovedArtists, key = { i, it -> "lar-$i-${it.id}" },
+                                        itemsIndexed(lovedArtists, key = { _, it -> "lar-${it.id}" },
                                             contentType = { _, _ -> "artist" }) { _, artist ->
                                             ArtistRow(artist) { nav.navigate(Routes.artist(artist.id)) }
                                         }
@@ -438,26 +450,85 @@ fun LibraryScreen(nav: NavController) {
                 else -> LibraryList(vm.songs, onRetry = vm::loadSongs,
                     empty = "No songs found.",
                     content = { allSongs: List<Song> ->
-                        val songs = if (downloadedOnly)
-                            allSongs.filter { it.id in downloadedIds } else allSongs
+                        val songs = remember(allSongs, downloadedOnly, downloadedIds) {
+                            if (downloadedOnly)
+                                allSongs.filter { it.id in downloadedIds } else allSongs
+                        }
                         if (songs.isEmpty()) {
                             EmptyBox("No downloaded songs yet.")
-                        } else LazyColumn {
-                            itemsIndexed(songs, key = { i, it -> "song-$i-${it.id}" },
-                                contentType = { _, _ -> "song" }) { _, song ->
-                                SongRow(
-                                    song = song,
-                                    onClick = {
-                                        PlayerManager.playSongs(
-                                            songs, songs.indexOf(song), Graph.downloads)
-                                    },
-                                    onGoAlbum = song.albumId?.let { id ->
-                                        { nav.navigate(Routes.album(id)) }
-                                    },
-                                    onGoArtist = song.artistId?.let { id ->
-                                        { nav.navigate(Routes.artist(id)) }
+                        } else {
+                            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                            // Prefetch artwork ~30 rows ahead of the viewport.
+                            var prefetchIds by remember { mutableStateOf<List<String?>>(emptyList()) }
+                            LaunchedEffect(listState, songs.size) {
+                                snapshotFlow {
+                                    listState.layoutInfo.visibleItemsInfo
+                                        .lastOrNull()?.index ?: 0
+                                }.distinctUntilChanged().collect { last ->
+                                    prefetchIds = songs.drop((last + 1).coerceAtLeast(0))
+                                        .take(30).map { it.coverArt }
+                                }
+                            }
+                            com.opus.music.ui.PrefetchArtwork(prefetchIds, 192)
+                            LazyColumn(state = listState) {
+                                item(key = "songs-header", contentType = "header") {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            when {
+                                                downloadedOnly -> "${songs.size} downloaded"
+                                                vm.songsTotal != null -> "${vm.songsTotal} songs"
+                                                else -> "${songs.size} songs…"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        FilledTonalButton(onClick = {
+                                            PlayerManager.playSongs(songs, 0, Graph.downloads)
+                                        }) {
+                                            Icon(Icons.Filled.PlayArrow, null,
+                                                modifier = Modifier.padding(end = 8.dp))
+                                            Text("Play", maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            PlayerManager.playSongs(
+                                                songs.shuffled(), 0, Graph.downloads)
+                                        }) {
+                                            Icon(Icons.Filled.Shuffle, null,
+                                                modifier = Modifier.padding(end = 8.dp))
+                                            Text("Shuffle", maxLines = 1, softWrap = false)
+                                        }
                                     }
-                                )
+                                }
+                                itemsIndexed(songs, key = { _, it -> "song-${it.id}" },
+                                    contentType = { _, _ -> "song" }) { index, song ->
+                                    SongRow(
+                                        song = song,
+                                        onClick = {
+                                            PlayerManager.playSongs(
+                                                songs, index, Graph.downloads)
+                                        },
+                                        onGoAlbum = song.albumId?.let { id ->
+                                            { nav.navigate(Routes.album(id)) }
+                                        },
+                                        onGoArtist = song.artistId?.let { id ->
+                                            { nav.navigate(Routes.artist(id)) }
+                                        }
+                                    )
+                                }
+                                if (vm.loadingMoreSongs) {
+                                    item(key = "songs-loading", contentType = "footer") {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(16.dp),
+                                            horizontalArrangement = Arrangement.Center
+                                        ) { CircularProgressIndicator() }
+                                    }
+                                }
                             }
                         }
                     })
@@ -523,7 +594,7 @@ private fun LibraryHub(
         item { Box(Modifier.cascadeItem(2, "library-hub")) { LibraryRow(Icons.Filled.Favorite, "Favorites", favoritesCount) { onSection("favorites") } } }
         item { Box(Modifier.cascadeItem(3, "library-hub")) { LibraryRow(Icons.Filled.Mic, "Artists", countOf(vm.artists)) { onSection("artists") } } }
         item { Box(Modifier.cascadeItem(4, "library-hub")) { LibraryRow(Icons.Filled.Album, "Albums", albumsCount) { onSection("albums") } } }
-        item { Box(Modifier.cascadeItem(5, "library-hub")) { LibraryRow(Icons.Filled.MusicNote, "Songs", countOf(vm.songs)) { onSection("songs") } } }
+        item { Box(Modifier.cascadeItem(5, "library-hub")) { LibraryRow(Icons.Filled.MusicNote, "Songs", vm.songsTotal?.toString() ?: countOf(vm.songs)) { onSection("songs") } } }
         item { Box(Modifier.cascadeItem(6, "library-hub")) { LibraryRow(Icons.Filled.Download, "Downloaded", downloadedCount.toString()) { onSection("downloaded") } } }
         item { Box(Modifier.cascadeItem(7, "library-hub")) { LibraryRow(Icons.Filled.Category, "Genres", null) { onSection("genres") } } }
         item { LibraryRow(Icons.Filled.AutoAwesome, "Mixes", null) { onSection("mixes") } }
@@ -560,7 +631,10 @@ private fun LibraryHub(
             }
             is LoadState.Ok -> {
                 val recent = state.data.take(6)
-                items(recent.chunked(2)) { pair ->
+                item(key = "recent-prefetch", contentType = "prefetch") {
+                    com.opus.music.ui.PrefetchArtwork(recent.map { it.coverArt }, 384)
+                }
+                items(recent.chunked(2), key = { it.firstOrNull()?.id ?: "row" }, contentType = { "recent" }) { pair ->
                     Row(
                         Modifier.fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -633,6 +707,15 @@ private fun LibraryRow(
         )
     }
 }
+
+private val SONG_SORT_OPTIONS = listOf(
+    "title" to "Title",
+    "artist" to "Artist",
+    "album" to "Album",
+    "recent" to "Recently added",
+    "played" to "Most played",
+    "duration" to "Duration"
+)
 
 private val ALBUM_SORT_OPTIONS = listOf(
     "alphabeticalByName" to "Name",

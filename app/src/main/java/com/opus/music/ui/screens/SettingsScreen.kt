@@ -38,6 +38,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
@@ -99,6 +110,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.opus.music.Graph
+import com.opus.music.ui.AdaptiveFlowRow
 import com.opus.music.Session
 import com.opus.music.data.Account
 import com.opus.music.data.MusicRepository
@@ -175,6 +187,7 @@ val SETTINGS_REGISTRY = listOf(
     SettingEntry("Log out", "account", "Account & server", "account server login logout sign out"),
     SettingEntry("Changes waiting to sync", "account", "Account & server", "sync outbox pending star scrobble"),
     SettingEntry("Theme", "appearance", "Appearance", "dark light theme appearance"),
+    SettingEntry("Accent colour", "appearance", "Appearance", "accent color brass colour picker"),
     SettingEntry("Use wallpaper colours", "appearance", "Appearance", "dynamic color material you wallpaper theme"),
     SettingEntry("Player layout", "appearance", "Appearance", "classic immersive player layout"),
     SettingEntry("High-quality cover art", "appearance", "Appearance", "artwork cover art quality data"),
@@ -354,6 +367,7 @@ private fun SettingsRow(
     title: String,
     value: String? = null,
     subtitle: String? = null,
+    icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -361,6 +375,17 @@ private fun SettingsRow(
             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (icon != null) {
+            Box(
+                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
@@ -453,39 +478,39 @@ private fun SettingsMainList(onOpen: (String, String?) -> Unit) {
         return
     }
     SettingsCard {
-        SettingsRow("Account & server", subtitle = active?.label ?: "No account") { onOpen("account", null) }
+        SettingsRow("Account & server", icon = Icons.Filled.AccountCircle, subtitle = active?.label ?: "No account") { onOpen("account", null) }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-        SettingsRow("Appearance",
+        SettingsRow("Appearance", icon = Icons.Filled.Palette,
             subtitle = (if (Graph.settings.getThemeMode() == "light") "Light" else "Dark") +
                 " · " + if (Graph.settings.getPlayerLayout() == "immersive") "Immersive player" else "Classic player"
         ) { onOpen("appearance", null) }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-        SettingsRow("Playback",
+        SettingsRow("Playback", icon = Icons.Filled.PlayCircle,
             subtitle = bitrateLabel(Graph.settings.getStreamBitrate()) +
                 if (Graph.settings.getCrossfadeSec() > 0) " · Crossfade ${Graph.settings.getCrossfadeSec()}s" else " · Crossfade off"
         ) { onOpen("playback", null) }
     }
     Spacer(Modifier.height(16.dp))
     SettingsCard {
-        SettingsRow("Sound & equalizer",
+        SettingsRow("Sound & equalizer", icon = Icons.Filled.GraphicEq,
             subtitle = if (Graph.settings.isEqEnabled()) "EQ on" else "EQ off") { onOpen("sound", null) }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-        SettingsRow("Offline & downloads",
+        SettingsRow("Offline & downloads", icon = Icons.Filled.Download,
             subtitle = if (Graph.settings.isAutoDownloadPlayedEnabled())
                 "Auto-download on · limit " + capLabel(Graph.settings.getAutoDownloadCapGb())
                 else "Auto-download off") { onOpen("offline", null) }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-        SettingsRow("Speakers & casting",
+        SettingsRow("Speakers & casting", icon = Icons.Filled.Speaker,
             subtitle = when (val st = castState) {
                 is com.opus.music.cast.CastState.Casting -> "Casting to " + st.device.name
                 else -> "Not casting"
             }) { onOpen("speakers", null) }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-        SettingsRow("Gestures", subtitle = "Swipe actions") { onOpen("gestures", null) }
+        SettingsRow("Gestures", icon = Icons.Filled.Gesture, subtitle = "Swipe actions") { onOpen("gestures", null) }
     }
     Spacer(Modifier.height(16.dp))
     SettingsCard {
-        SettingsRow("About & help", subtitle = "Outro $versionName") { onOpen("about", null) }
+        SettingsRow("About & help", icon = Icons.Filled.Info, subtitle = "Outro $versionName") { onOpen("about", null) }
     }
 }
 
@@ -750,6 +775,35 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdded: () -> Unit) {
 }
 
 @Composable
+private fun AccentPickerRow() {
+    var accentName by remember { mutableStateOf(Graph.settings.getAccentName()) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text("Accent colour", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            accentName + " · brass is the classic default",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(10.dp))
+        AdaptiveFlowRow {
+            ThemeController.ACCENTS.forEach { (name, color) ->
+                val selected = accentName == name
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(color)
+                        .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier)
+                        .clickable {
+                            accentName = name
+                            Graph.settings.setAccentName(name)
+                            ThemeController.setAccent(name)
+                        }
+                        .semantics { contentDescription = "Accent $name" }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DisplaySection() {
     var themeMode by remember { mutableStateOf(Graph.settings.getThemeMode()) }
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -781,6 +835,8 @@ private fun DisplaySection() {
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             SettingsSwitchRow("Use wallpaper colours", "Match colours to your wallpaper (Material You dynamic color)", dynamicColor) { dynamicColor = it; Graph.settings.setDynamicColor(it); ThemeController.setDynamic(it) }
         }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        AccentPickerRow()
         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
         Row(
             Modifier.fillMaxWidth().clickable { showLayoutDialog = true }
@@ -926,8 +982,8 @@ private fun LibrarySection() {
         if (precache) {
             ListItem(colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 headlineContent = { Text("Keep ahead") },
-                trailingContent = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                supportingContent = {
+                    AdaptiveFlowRow(Modifier.padding(top = 6.dp)) {
                         listOf(2, 5, 15).forEach { n ->
                             OutlinedButton(
                                 onClick = {
@@ -938,7 +994,7 @@ private fun LibrarySection() {
                                     ButtonDefaults.outlinedButtonColors(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer
                                     ) else ButtonDefaults.outlinedButtonColors()
-                            ) { Text("$n") }
+                            ) { Text("$n", maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -972,8 +1028,8 @@ private fun LibrarySection() {
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             ListItem(colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 headlineContent = { Text("Mix size") },
-                trailingContent = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                supportingContent = {
+                    AdaptiveFlowRow(Modifier.padding(top = 6.dp)) {
                         MIX_SIZE_OPTIONS.forEach { n ->
                             OutlinedButton(
                                 onClick = {
@@ -983,7 +1039,7 @@ private fun LibrarySection() {
                                 colors = if (mixSize == n) ButtonDefaults.outlinedButtonColors(
                                     containerColor = MaterialTheme.colorScheme.primaryContainer
                                 ) else ButtonDefaults.outlinedButtonColors()
-                            ) { Text(mixSizeLabel(n)) }
+                            ) { Text(mixSizeLabel(n), maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -1335,16 +1391,15 @@ private fun PlayerSection() {
                     Text("Fade out over",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdaptiveFlowRow(Modifier.fillMaxWidth()) {
                         SLEEP_FADE_OPTIONS.forEach { m ->
                             val sel = fadeMin == m
                             OutlinedButton(
                                 onClick = { fadeMin = m },
-                                modifier = Modifier.weight(1f),
                                 colors = if (sel) ButtonDefaults.outlinedButtonColors(
                                     containerColor = MaterialTheme.colorScheme.primaryContainer
                                 ) else ButtonDefaults.outlinedButtonColors()
-                            ) { Text("${m}m") }
+                            ) { Text("${m}m", maxLines = 1, softWrap = false) }
                         }
                     }
                     Spacer(Modifier.height(8.dp))

@@ -133,6 +133,7 @@ data class Song(
     val suffix: String? = null,
     val contentType: String? = null,
     val playCount: Long = 0,
+    val created: String? = null,
     val starred: String? = null,
     // OpenSubsonic extras (null on servers that don't send them): the
     // quality badge shows only what's actually here, and ReplayGain

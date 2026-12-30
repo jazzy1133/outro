@@ -355,7 +355,7 @@ private fun SongRail(title: String, songs: List<SongMeta>) {
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            itemsIndexed(songs, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "recent" }) { _, meta ->
+            itemsIndexed(songs, key = { _, it -> it.id }, contentType = { _, _ -> "recent" }) { _, meta ->
                 // SongMeta.coverArt is a Subsonic cover-art id; resolve to a URL.
                 val artUrl = remember(meta.coverArt) {
                     try { Session.client?.coverArtUrl(meta.coverArt, 300) } catch (_: Exception) { null }
@@ -438,7 +438,7 @@ fun AlbumRail(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    itemsIndexed(state.data, key = { i, it -> "$i-${it.id}" }, contentType = { _, _ -> "album" }) { _, album ->
+                    itemsIndexed(state.data, key = { _, it -> it.id }, contentType = { _, _ -> "album" }) { _, album ->
                         AlbumCard(album, onClick = { nav.navigate(Routes.album(album.id)) }, cardSize = 172.dp)
                     }
                 }
@@ -601,10 +601,10 @@ private fun PinnedRail(nav: NavController) {
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            itemsIndexed(albums, key = { i, it -> "pa-$i-${it.id}" }) { _, album ->
+            itemsIndexed(albums, key = { _, it -> "pa-${it.id}" }) { _, album ->
                 AlbumCard(album, onClick = { nav.navigate(Routes.album(album.id)) }, cardSize = 172.dp)
             }
-            itemsIndexed(playlists, key = { i, it -> "pp-$i-${it.id}" }) { _, playlist ->
+            itemsIndexed(playlists, key = { _, it -> "pp-${it.id}" }) { _, playlist ->
                 Column(
                     Modifier.width(172.dp).clickable {
                         nav.navigate(Routes.playlist(playlist.id))

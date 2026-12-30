@@ -1,6 +1,7 @@
 package com.opus.music.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -140,8 +141,17 @@ fun kotlinx.coroutines.CoroutineScope.launchDownloadToggle(
 
 @Composable
 fun rememberIsDownloaded(songId: String): Boolean {
-    val ids by Graph.downloads.downloadedIds.collectAsStateWithLifecycle()
-    return songId in ids
+    // Map to this row's boolean BEFORE collecting: collecting the whole
+    // id set recomposed every visible row on any download change.
+    val flow = remember(songId) {
+        Graph.downloads.downloadedIds
+            .let { f -> kotlinx.coroutines.flow.flow {
+                var last: Boolean? = null
+                f.collect { val v = songId in it; if (v != last) { last = v; emit(v) } }
+            } }
+    }
+    val downloaded by flow.collectAsStateWithLifecycle(initialValue = false)
+    return downloaded
 }
 
 fun formatDuration(totalSeconds: Int): String {
@@ -208,7 +218,7 @@ private fun CoverArtImage(url: String, px: Int, coverId: String?, modifier: Modi
     if (cachedArt != null) {
         val fileRequest = remember(cachedArt.absolutePath, px) {
             coil.request.ImageRequest.Builder(ctx).data(cachedArt)
-                .size(px, px).crossfade(120).build()
+                .size(px, px).crossfade(0).build()
         }
         AsyncImage(model = fileRequest, contentDescription = null,
             modifier = modifier, contentScale = contentScale)
@@ -222,17 +232,43 @@ private fun CoverArtImage(url: String, px: Int, coverId: String?, modifier: Modi
         }
         return
     }
-    val bucket = if (px > 600) 1024 else 256
+    val bucket = when { px > 600 -> 1024; px > 300 -> 384; px > 200 -> 256; else -> 192 }
     val request = remember(url, px, id) {
-        coil.request.ImageRequest.Builder(ctx).data(url).size(px, px).crossfade(120)
+        coil.request.ImageRequest.Builder(ctx).data(url).size(px, px)
+            // No crossfade on list thumbs: an alpha animation per row
+            // entering the viewport is pure scroll jank (1.5.1).
+            .crossfade(if (px > 300) 120 else 0)
             .apply {
                 if (id != null) {
                     memoryCacheKey("art-$id-$bucket"); diskCacheKey("art-$id-$bucket")
-                    if (bucket > 256) placeholderMemoryCacheKey("art-$id-256")
+                    if (bucket > 192) placeholderMemoryCacheKey("art-$id-192")
                 }
             }.build()
     }
     AsyncImage(model = request, contentDescription = null, modifier = modifier, contentScale = contentScale)
+}
+
+/** Warm Coil's cache for artwork just ahead of the viewport (1.5.1)
+ * so rows arrive with art already decoded instead of popping in. */
+@Composable
+fun PrefetchArtwork(coverIds: List<String?>, sizePx: Int = 192) {
+    val ctx = LocalContext.current
+    val key = remember(coverIds) { coverIds.filterNotNull().distinct() }
+    LaunchedEffect(key, sizePx) {
+        val client = Session.client ?: return@LaunchedEffect
+        val loader = coil.Coil.imageLoader(ctx)
+        val bucket = when { sizePx > 600 -> 1024; sizePx > 300 -> 384; sizePx > 200 -> 256; else -> 192 }
+        key.forEach { id ->
+            val url = client.coverArtUrl(id, sizePx) ?: return@forEach
+            loader.enqueue(
+                coil.request.ImageRequest.Builder(ctx).data(url)
+                    .size(sizePx, sizePx)
+                    .memoryCacheKey("art-$id-$bucket")
+                    .diskCacheKey("art-$id-$bucket")
+                    .build()
+            )
+        }
+    }
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -504,9 +540,17 @@ private fun SongRowContent(
         AddToPlaylistDialog(songs = listOf(song), onDismiss = { showAddToPlaylist = false })
     }
 
-    val currentId by PlayerManager.currentSongId.collectAsStateWithLifecycle()
+    // Per-row booleans (1.5.1): collecting the raw global flows made
+    // every visible row recompose on every track/progress change.
+    val isCurrent by remember(song.id) {
+        PlayerManager.currentSongId.let { f ->
+            kotlinx.coroutines.flow.flow {
+                var last: Boolean? = null
+                f.collect { val v = it == song.id; if (v != last) { last = v; emit(v) } }
+            }
+        }
+    }.collectAsStateWithLifecycle(initialValue = false)
     val playingNow by PlayerManager.isPlaying.collectAsStateWithLifecycle()
-    val isCurrent = currentId == song.id
     // Long-press sink-then-lift (1.4.8-test): press sinks to 0.97,
     // long-press lifts to 1.03 with shadow and opens the same menu
     // as the overflow button. Horizontal swipe (parent) untouched:
@@ -514,14 +558,26 @@ private fun SongRowContent(
     val rowInteraction = remember { MutableInteractionSource() }
     val rowPressed by rowInteraction.collectIsPressedAsState()
     var lifted by remember(song.id) { mutableStateOf(false) }
-    val rowScale by animateFloatAsState(
-        targetValue = when { lifted -> 1.03f; rowPressed -> 0.97f; else -> 1f },
-        animationSpec = MotionTokens.press(), label = "rowSinkLift"
-    )
+    // Direct scale (1.5.1): an animateFloatAsState per row is an
+    // animation object + frame clock subscription for every row.
+    val rowScale = when { lifted -> 1.03f; rowPressed -> 0.97f; else -> 1f }
     // Download ring + success tick in-row (1.4.8-test).
-    val activeDownloads by Graph.downloads.activeDownloads.collectAsStateWithLifecycle()
-    val downloadProgress by Graph.downloads.downloadProgress.collectAsStateWithLifecycle()
-    val downloading = song.id in activeDownloads
+    val downloading by remember(song.id) {
+        Graph.downloads.activeDownloads.let { f ->
+            kotlinx.coroutines.flow.flow {
+                var last: Boolean? = null
+                f.collect { val v = song.id in it; if (v != last) { last = v; emit(v) } }
+            }
+        }
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val downloadFrac by remember(song.id) {
+        Graph.downloads.downloadProgress.let { f ->
+            kotlinx.coroutines.flow.flow {
+                var last: Float? = null; var seen = false
+                f.collect { val v = it[song.id]; if (!seen || v != last) { seen = true; last = v; emit(v) } }
+            }
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
     var justDone by remember(song.id) { mutableStateOf(false) }
     var wasDownloaded by remember(song.id) { mutableStateOf(downloaded) }
     LaunchedEffect(downloaded) {
@@ -552,7 +608,7 @@ private fun SongRowContent(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CoverArt(client?.coverArtUrl(song.coverArt, 256), 52.dp, 8.dp, coverId = song.coverArt)
+        CoverArt(client?.coverArtUrl(song.coverArt, 160), 52.dp, 8.dp, coverId = song.coverArt)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -573,7 +629,7 @@ private fun SongRowContent(
         when {
             justDone -> SuccessTick(playKey = justDone, size = 24.dp)
             downloading -> Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                val frac = downloadProgress[song.id]
+                val frac = downloadFrac
                 if (frac != null) {
                     CircularProgressIndicator(
                         progress = { frac }, modifier = Modifier.size(24.dp),
@@ -649,9 +705,7 @@ fun AlbumCard(
     val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) 0.97f else 1f, MotionTokens.press(), label = "cardPress"
-    )
+    val scale = if (pressed) 0.97f else 1f
     Column(
         (if (fillWidth) modifier.fillMaxWidth() else modifier.width(cardSize))
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -660,9 +714,9 @@ fun AlbumCard(
                 onClick()
             }
     ) {
-        Box(
-            Modifier.shadow(10.dp, RoundedCornerShape(14.dp), clip = false)
-        ) {
+        // No per-card shadow (1.5.1): a 10dp shadow render node per
+        // card in every rail/grid was a top scroll-jank source.
+        Box {
             if (fillWidth) {
                 CoverArtFill(Session.client?.coverArtUrl(album.coverArt, 384), 14.dp, album.coverArt)
             } else {
@@ -695,12 +749,15 @@ fun ArtistRow(artist: Artist, modifier: Modifier = Modifier, onClick: () -> Unit
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            val url = Session.client?.coverArtUrl(artist.coverArt, 256)
+            val url = Session.client?.coverArtUrl(artist.coverArt, 160)
             if (url != null) {
                 val ctx = LocalContext.current
-                val request = remember(url) {
+                val request = remember(url, artist.coverArt) {
                     coil.request.ImageRequest.Builder(ctx)
-                        .data(url).size(256, 256).crossfade(120).build()
+                        .data(url).size(192, 192).crossfade(0)
+                        .apply { artist.coverArt?.let {
+                            memoryCacheKey("art-$it-192"); diskCacheKey("art-$it-192") } }
+                        .build()
                 }
                 AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
@@ -721,7 +778,7 @@ fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -
         modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CoverArt(Session.client?.coverArtUrl(playlist.coverArt, 256), 52.dp, 8.dp, coverId = playlist.coverArt)
+        CoverArt(Session.client?.coverArtUrl(playlist.coverArt, 160), 52.dp, 8.dp, coverId = playlist.coverArt)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -761,7 +818,7 @@ fun MiniPlayer(
     Surface(
         onClick = onTap,
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f), // glass (1.5.0)
         // Alpha-copied colour defeats contentColorFor() matching, so
         // content colour fell back to black — the black play icon on
         // the dark pill in the device screenshot. Set it explicitly.
@@ -769,6 +826,7 @@ fun MiniPlayer(
         shadowElevation = 14.dp,
         tonalElevation = 6.dp,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(28.dp))
             .clip(RoundedCornerShape(28.dp))
             .pointerInput(Unit) {
             var total = Offset.Zero

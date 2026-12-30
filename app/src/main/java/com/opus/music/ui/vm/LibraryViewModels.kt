@@ -126,7 +126,16 @@ class LibraryViewModel : ViewModel() {
         private set
     var songs by mutableStateOf<LoadState<List<Song>>>(LoadState.Loading)
         private set
-    private var songsRequested = false
+    /** Real library total once paging finishes; null while loading. */
+    var songsTotal by mutableStateOf<Int?>(null)
+        private set
+    var loadingMoreSongs by mutableStateOf(false)
+        private set
+    var songSort by mutableStateOf(
+        try { Graph.settings.getSongSort() } catch (_: Exception) { "title" }
+    )
+        private set
+    private var songsJob: Job? = null
     private var autoRetried = false
     var albumSort by mutableStateOf(
         try { Graph.settings.getAlbumSort() } catch (_: Exception) { "alphabeticalByName" }
@@ -164,7 +173,7 @@ class LibraryViewModel : ViewModel() {
                 loved = keepCached(loved, errOf(e))
             }
         }
-        if (songsRequested) loadSongs()
+        loadSongs() // hub needs the real total, not a lazy 25
         // One quiet auto-retry if everything failed (transient outage).
         viewModelScope.launch {
             delay(20_000)
@@ -175,21 +184,64 @@ class LibraryViewModel : ViewModel() {
         }
     }
 
-    /** All-songs list, loaded lazily when the Songs row opens. */
+    /**
+     * ALL songs (1.5.1): page search3("") at 500/page until a short
+     * page, publishing each page as it lands so the list + hub count
+     * grow progressively instead of blocking on the whole library.
+     * Sorted per [songSort]; re-sorted in place on sort change.
+     */
     fun loadSongs() {
-        songsRequested = true
         val repo = Session.music ?: return
-        viewModelScope.launch {
-            songs = keepCached(songs, load {
-                val found = try { repo.search("").song } catch (_: Exception) {
-                    emptyList()
+        if (songsJob?.isActive == true) return
+        songsJob = viewModelScope.launch {
+            try {
+                val acc = LinkedHashMap<String, Song>()
+                var offset = 0
+                while (true) {
+                    loadingMoreSongs = offset > 0
+                    val page = repo.songsPage(offset, SONG_PAGE)
+                    if (page.isEmpty()) break
+                    page.forEach { acc[it.id] = it }
+                    songs = LoadState.Ok(sortSongs(acc.values.toList()))
+                    if (page.size < SONG_PAGE) break
+                    offset += page.size
                 }
-                val all = if (found.isNotEmpty()) found
-                    else repo.randomSongs(500)
-                all.distinctBy { it.id }
-                    .sortedBy { it.title.lowercase() }
-            })
+                if (acc.isEmpty()) {
+                    // Servers that return nothing for an empty query:
+                    // best-effort random sample rather than a blank list.
+                    val fallback = repo.randomSongs(500).distinctBy { it.id }
+                    songs = LoadState.Ok(sortSongs(fallback))
+                    songsTotal = fallback.size
+                } else {
+                    songsTotal = acc.size
+                }
+            } catch (e: Exception) {
+                songs = keepCached(songs, errOf(e))
+            } finally {
+                loadingMoreSongs = false
+            }
         }
+    }
+
+    fun changeSongSort(sort: String) {
+        if (sort == songSort) return
+        songSort = sort
+        try { Graph.settings.setSongSort(sort) } catch (_: Exception) { }
+        (songs as? LoadState.Ok)?.let { songs = LoadState.Ok(sortSongs(it.data)) }
+    }
+
+    private fun sortSongs(list: List<Song>): List<Song> = when (songSort) {
+        "artist" -> list.sortedWith(
+            compareBy<Song> { it.artist.orEmpty().lowercase() }
+                .thenBy { it.title.lowercase() })
+        "album" -> list.sortedWith(
+            compareBy<Song> { it.album.orEmpty().lowercase() }
+                .thenBy { it.track ?: Int.MAX_VALUE }
+                .thenBy { it.title.lowercase() })
+        "recent" -> list.sortedByDescending { it.created ?: "" }
+        "played" -> list.sortedByDescending { it.playCount }
+        "duration" -> list.sortedByDescending { it.duration }
+        else -> list.sortedBy { it.title.lowercase() }
     }
 
     fun loadMoreAlbums() {
@@ -246,7 +298,7 @@ class LibraryViewModel : ViewModel() {
         return repo.albumList(albumSort, ALBUM_PAGE, offset)
     }
 
-    private companion object { const val ALBUM_PAGE = 300 }
+    private companion object { const val ALBUM_PAGE = 300; const val SONG_PAGE = 500 }
 
     private suspend fun <T> load(block: suspend () -> T): LoadState<T> =
         try { LoadState.Ok(block()) } catch (e: Exception) { errOf(e) }

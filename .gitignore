@@ -24,3 +24,7 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+**/build/
+.kotlin/
+gradle-wrapper-tmp/
+.gradle-home/

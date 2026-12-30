@@ -2,7 +2,7 @@
 
 A modern Android music client for **Subsonic**-compatible servers ([Navidrome](https://www.navidrome.org/), Airsonic, Gonic, …).
 
-Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta Sans typography, lit hero buttons, and a shared-element morph between the mini-player and full player. Smooth Jetpack Compose UI. Now with **Android Auto** for the car and **casting to your speakers** — AirPlay 2 (HomePod, Apple TV), Chromecast, and Sonos/DLNA.
+Classic black design with a personal accent colour (brass by default), Apple Music-style polish with Plus Jakarta Sans typography, lit hero buttons, glass mini-player, and a shared-element morph between the mini-player and full player. Smooth, finger-following Jetpack Compose UI with adaptive layout at any width or font size. Now with **Android Auto** for the car and **casting to your speakers** — AirPlay 2 (HomePod, Apple TV), Chromecast, and Sonos/DLNA.
 
 > Built and tested on a real device (Android 13), but **it may not be stable on all devices**. Bug reports, fixes, and improvements from the community are very welcome — that's why it's here.
 
@@ -19,10 +19,12 @@ Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta S
 - **Android Auto** — browse and play your server library from the car
 - **Speaker casting** — AirPlay 2 to HomePod & Apple TV with seek and volume control, classic AirPlay (RAOP) fallback, Chromecast, and Sonos/DLNA
 - **Full library browsing** — artists, albums, songs, genres, search
-- **Dark and Light themes** — the classic jazzy dark look or a clean white theme, switchable in Settings
+- **Classic black + accent picker** — true-black theme with brass (default), silver, amber, crimson, rose, emerald, teal or sapphire accents, plus a clean light theme, switchable in Settings
+- **Full Songs library** — every song on your server, paged in and sortable (title, artist, album, recently added, most played, duration)
+- **Fast artwork** — display-sized covers with a 256 MB disk cache and scroll-ahead prefetch, so grids and playlists stay fluid
 - **Now Playing** with queue management, shuffle, repeat, and a shared-element morph from the mini-player
 - **Swipe-to-reveal** song rows and a mini-player that sits cleanly above the navigation bar
-- **Motion round (1.4.8)** — now-playing equalizer in song rows, buffering ring around Play, download progress ring, finger-follow Up next sheet, pull-to-refresh resistance, drag-to-reorder lift, shrinking large titles, stacked toasts
+- **Motion rounds (1.4.8–1.5.1)** — now-playing equalizer in song rows, buffering ring around Play, download progress ring, finger-follow Up next sheet, pull-to-refresh resistance, drag-to-reorder lift, shrinking large titles, stacked toasts
 - **Synced lyrics** with tap-to-seek
 - **Vertical mixer-style EQ** with preset chips, AutoEQ headphone profiles, compressor, volume boost, and skip silence
 - **Audiobook mode** — playback speed, resume points, and bookmarks
@@ -43,41 +45,29 @@ Dark or light themes, jazzy design. Apple Music-style polish with Plus Jakarta S
 
 ## Building
 
-This project uses a **manual build pipeline** (no Gradle wrapper checked in — the `build.gradle.kts` files are provided as reference; the working build is script-based):
+Outro builds with **Gradle** (wrapper checked in):
 
 **Prerequisites**
 
 - JDK 17
-- Android SDK with `platforms/android-34` and `build-tools/34.0.0`
-- Kotlin 2.1.0 compiler (`kotlin-compiler-embeddable` 2.1.0 jar, plus the Compose compiler plugin for Kotlin 2.1.0)
+- Android SDK with `platforms/android-34` and `build-tools/34.0.0` (point `local.properties` at it with `sdk.dir=...`, or set `ANDROID_HOME`)
 
 **Steps**
 
 ```bash
-# 1. Download all Maven dependencies (full transitive closure, ~119 artifacts)
-python3 scripts/download_deps.py
-
-# 2. Build the APK (compile Kotlin, aapt2 resources, D8 dex, zipalign, sign)
-bash scripts/manual_build.sh
-
-# 3. (Optional) run the static check suite against the APK
-python3 scripts/test_108.py build-manual/apk/outro.apk
+./gradlew :app:assembleRelease
+# APK: app/build/outputs/apk/release/app-release.apk
 ```
 
-The scripts respect these environment variables if your tools live elsewhere:
+Release builds use R8 minification, resource shrinking, and a bundled baseline profile. The APK is signed with a **debug key** by default; release APKs published here are signed with the maintainer's long-lived key so updates install in place — never commit a keystore.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `OUTRO_PROJECT` | `~/workspace/outro` | Project checkout location |
-| `JAVA_HOME` | `~/jdk/jdk-17.0.20.1+1` | JDK 17 |
-| `ANDROID_SDK` | `~/android-sdk` | Android SDK |
-| `KOTLINC_HOME` | `~/kotlinc/kotlin-2.1.0/kotlinc` | Kotlin compiler dist |
-| `KOTLIN_EMBED_JAR` | `~/kplugins/embed/kotlin-compiler-embeddable-2.1.0.jar` | Embeddable compiler |
-| `COMPOSE_PLUGIN` | `~/kplugins/kotlin-compose-compiler-plugin-embeddable-2.1.0.jar` | Compose compiler plugin |
+A legacy manual (script-based) build is kept as a fallback:
 
-The APK is signed with a **debug key** by default. For release builds, generate your own keystore and sign it yourself — never commit a keystore.
-
-> **Known build quirk:** `androidx.lifecycle:lifecycle-livedata-core` is pinned to **2.7.0** in `scripts/download_deps.py` because D8 8.2.2 crashes (NPE) on 2.8.3's `LiveData$1.class`. Don't bump it without testing.
+```bash
+python3 scripts/download_deps.py   # download Maven dependencies into libs/
+bash scripts/manual_build.sh       # compile, dex, zipalign, sign
+python3 scripts/test_151.py        # static check suite
+```
 
 ## Stability notes
 
@@ -90,7 +80,7 @@ The APK is signed with a **debug key** by default. For release builds, generate 
 
 Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Good first areas: device-compatibility fixes, real-device testing reports (especially Android Auto head units and cast targets), and Gradle build migration.
+Good first areas: device-compatibility fixes and real-device testing reports (especially Android Auto head units and cast targets).
 
 ## License
 

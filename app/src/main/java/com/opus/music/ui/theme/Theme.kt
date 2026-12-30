@@ -20,16 +20,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object Dimens { val gutter = 20.dp; val cardPad = 16.dp }
-// Outro: deep midnight violet + warm brass accent (dark) / clean paper white + brass (light).
+// Outro 1.5.0: classic black (true black + neutral grays) with a user-chosen
+// accent, brass by default (iOS 0.5 parity). Light stays clean paper white.
 val Brass = Color(0xFFE8B04B)
 val BrassDim = Color(0xFFB9832F)
-val Violet = Color(0xFF9D7BFF)
-val Midnight = Color(0xFF0C0A12)
-val MidnightSurface = Color(0xFF14101D)
-val MidnightCard = Color(0xFF1C1628)
-val MidnightElevated = Color(0xFF241C33)
-val TextPrimary = Color(0xFFF5F0E6)
-val TextSecondary = Color(0xFFA79FB5)
+val Violet = Color(0xFF98989F) // legacy name: neutral gray now (no purple)
+val Midnight = Color(0xFF000000)
+val MidnightSurface = Color(0xFF0A0A0A)
+val MidnightCard = Color(0xFF161616)
+val MidnightElevated = Color(0xFF1C1C1E)
+val TextPrimary = Color(0xFFFFFFFF)
+val TextSecondary = Color(0xFF98989F)
 
 // Light theme: clean white surfaces, warm ink text, same brass brand accent.
 val Paper = Color(0xFFFFFFFF)
@@ -39,13 +40,13 @@ val PaperElevated = Color(0xFFEAE3D3)
 val InkPrimary = Color(0xFF1D1A15)
 val InkSecondary = Color(0xFF6E6558)
 val BrassDeep = Color(0xFF9A6B1E) // darker brass for text/icons on white (contrast)
-val VioletDeep = Color(0xFF5F4BC4) // darker violet for contrast on white
+val VioletDeep = Color(0xFF48484A) // legacy name: neutral gray for contrast on white
 
-private val OpusDarkColors = darkColorScheme(
-    primary = Brass,
+private fun opusDarkColors(accent: Color) = darkColorScheme(
+    primary = accent,
     onPrimary = Color(0xFF1A1206),
-    primaryContainer = Color(0xFF3A2A10),
-    onPrimaryContainer = Brass,
+    primaryContainer = Color(0xFF2C2C2E),
+    onPrimaryContainer = accent,
     secondary = Violet,
     onSecondary = Color.White,
     background = Midnight,
@@ -55,20 +56,20 @@ private val OpusDarkColors = darkColorScheme(
     surfaceVariant = MidnightCard,
     onSurfaceVariant = TextSecondary,
     surfaceContainerHigh = MidnightElevated,
-    surfaceContainerLowest = Color(0xFF09070F),
+    surfaceContainerLowest = Color(0xFF000000),
     surfaceContainerLow = MidnightSurface,
     surfaceContainer = MidnightCard,
-    surfaceContainerHighest = Color(0xFF2C2240),
+    surfaceContainerHighest = Color(0xFF2C2C2E),
     surfaceDim = Midnight,
-    surfaceBright = Color(0xFF2C2240),
-    secondaryContainer = Color(0xFF2A2145),
+    surfaceBright = Color(0xFF2C2C2E),
+    secondaryContainer = Color(0xFF2C2C2E),
     onSecondaryContainer = Violet,
     tertiary = Color(0xFF7FD1C0),
     onTertiary = Color(0xFF06231D),
     tertiaryContainer = Color(0xFF123A33),
     onTertiaryContainer = Color(0xFFBFEFE3),
-    outline = Color(0xFF3A3247),
-    outlineVariant = Color(0xFF2A2338),
+    outline = Color(0xFF38383A),
+    outlineVariant = Color(0xFF242426),
     inverseSurface = TextPrimary,
     inverseOnSurface = Midnight,
     inversePrimary = BrassDim,
@@ -80,8 +81,8 @@ private val OpusDarkColors = darkColorScheme(
     onErrorContainer = Color(0xFFFFDAD3)
 )
 
-private val OpusLightColors = lightColorScheme(
-    primary = BrassDeep,
+private fun opusLightColors(accent: Color) = lightColorScheme(
+    primary = if (accent == Brass) BrassDeep else accent,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFF6E3B8),
     onPrimaryContainer = Color(0xFF4A3208),
@@ -100,7 +101,7 @@ private val OpusLightColors = lightColorScheme(
     surfaceContainerHighest = Color(0xFFE2D8C2),
     surfaceDim = PaperCard,
     surfaceBright = Paper,
-    secondaryContainer = Color(0xFFE4DEF7),
+    secondaryContainer = Color(0xFFE5E5EA),
     onSecondaryContainer = VioletDeep,
     tertiary = Color(0xFF1E6B5E),
     onTertiary = Color.White,
@@ -158,6 +159,7 @@ private fun opusTypography(jakarta: FontFamily) = Typography(
 fun OpusTheme(
     darkTheme: Boolean = true,
     dynamicColor: Boolean = false,
+    accent: Color = Brass,
     content: @Composable () -> Unit
 ) {
     val appContext = LocalContext.current.applicationContext
@@ -169,8 +171,8 @@ fun OpusTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> OpusDarkColors
-        else -> OpusLightColors
+        darkTheme -> opusDarkColors(accent)
+        else -> opusLightColors(accent)
     }
     MaterialTheme(
         colorScheme = colorScheme,

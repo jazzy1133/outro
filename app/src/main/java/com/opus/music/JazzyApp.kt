@@ -76,10 +76,11 @@ object Graph {
                     .diskCache {
                         coil.disk.DiskCache.Builder()
                             .directory(java.io.File(appContext.cacheDir, "image_cache"))
-                            .maxSizeBytes(128L * 1024 * 1024).build()
+                            .maxSizeBytes(256L * 1024 * 1024).build()
                     }
                     .respectCacheHeaders(false)
-                    .crossfade(120)
+                    .allowHardware(true)
+                    .crossfade(0)
                     .build()
             )
         } catch (_: Exception) {}

@@ -129,7 +129,7 @@ fun ArtistScreen(id: String, nav: NavController) {
                     } else {
                         item { ArtistBioSection(id, nav) }
                         item { ArtistTopSongs(artist.name, nav) }
-                        items(artist.album) { album ->
+                        items(artist.album, key = { it.id }, contentType = { "album" }) { album ->
                             AlbumListRow(album) { nav.navigate(Routes.album(album.id)) }
                         }
                     }
@@ -679,7 +679,7 @@ private fun ArtistActions(
             }
         ) {
             Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.padding(end = 8.dp))
-            Text("Play")
+            Text("Play", maxLines = 1, softWrap = false)
         }
         OutlinedButton(
             enabled = !busy,
@@ -704,7 +704,7 @@ private fun ArtistActions(
             }
         ) {
             Icon(Icons.Filled.Radio, null, modifier = Modifier.padding(end = 8.dp))
-            Text("Radio")
+            Text("Radio", maxLines = 1, softWrap = false)
         }
         IconButton(onClick = {
             val target = !isStarred

@@ -238,7 +238,7 @@ fun DownloadsScreen(nav: NavController) {
                                 PlayerManager.playSongs(items.map { it.toSong() }, 0, Graph.downloads)
                             }) {
                                 Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.padding(end = 8.dp))
-                                Text("Play")
+                                Text("Play", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(onClick = {
                                 PlayerManager.playSongs(
@@ -246,7 +246,7 @@ fun DownloadsScreen(nav: NavController) {
                                 )
                             }) {
                                 Icon(Icons.Filled.Shuffle, null, modifier = Modifier.padding(end = 8.dp))
-                                Text("Shuffle")
+                                Text("Shuffle", maxLines = 1, softWrap = false)
                             }
                             Spacer(Modifier.weight(1f))
                             Column {

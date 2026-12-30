@@ -94,6 +94,15 @@ class MusicRepository(private val client: SubsonicClient) {
     suspend fun search(query: String): SearchResult3 =
         call(block = { api.search3(query) }) { it.searchResult3 ?: SearchResult3() }
 
+    /** One page of ALL songs via search3 with an empty query (Navidrome
+     * returns the whole library this way). The old Songs screen called
+     * search("") with the default songCount=25 — hence exactly 25. */
+    suspend fun songsPage(offset: Int, size: Int = 500): List<Song> =
+        call(block = {
+            api.search3("", artistCount = 0, albumCount = 0,
+                songCount = size, songOffset = offset)
+        }) { it.searchResult3?.song.orEmpty() }
+
     suspend fun randomSongs(size: Int = 50): List<Song> =
         call(block = { api.getRandomSongs(size) }) { it.randomSongs?.song.orEmpty() }
 

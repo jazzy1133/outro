@@ -242,6 +242,7 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_MIX_WIFI = "offline_mix_wifi_only"
         private const val KEY_THEME = "app_theme" // dark | light
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_ACCENT = "accent_name"
         private const val KEY_PLAYER_LAYOUT = "player_layout" // classic | immersive
         private const val KEY_REDUCE_MOTION = "reduce_motion"
         private const val KEY_REPLAYGAIN_MODE = "replaygain_mode"
@@ -282,6 +283,7 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_PLAYLIST_SORT = "playlist_sort" // name|updated
         private const val KEY_ALBUM_GRID = "album_grid_cols" // 2|3
         private const val KEY_COVER_HINT = "cover_hint_seen"
+        private const val KEY_SONG_SORT = "song_sort" // title|artist|album|recent|played|duration
         private const val KEY_LONG_POS = "long_track_positions" // id=ms lines
 
         /** Offline mix size sentinel meaning "no cap": all mix candidates. */
@@ -290,6 +292,7 @@ class SettingsRepository(private val context: Context) {
             "alphabeticalByName", "alphabeticalByArtist", "recent",
             "newest", "frequent", "random", "starred"
         )
+        private val SONG_SORTS = setOf("title", "artist", "album", "recent", "played", "duration")
     }
 
     /**
@@ -475,6 +478,12 @@ class SettingsRepository(private val context: Context) {
 
     fun setDynamicColor(v: Boolean) {
         try { prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, v).apply() } catch (_: Exception) {}
+    }
+
+    /** Accent colour name (1.5.0); brass default. */
+    fun getAccentName(): String = try { prefs.getString(KEY_ACCENT, "Brass") ?: "Brass" } catch (_: Exception) { "Brass" }
+    fun setAccentName(name: String) {
+        try { prefs.edit().putString(KEY_ACCENT, name).apply() } catch (_: Exception) {}
     }
 
     /** Now Playing layout: "classic" (art card + text below) or "immersive"
@@ -793,6 +802,13 @@ class SettingsRepository(private val context: Context) {
     fun setArtistSort(v: String) { try { prefs.edit().putString(KEY_ARTIST_SORT, if (v == "za") "za" else "az").apply() } catch (_: Exception) {} }
     fun getPlaylistSort(): String = try { if (prefs.getString(KEY_PLAYLIST_SORT, "name") == "updated") "updated" else "name" } catch (_: Exception) { "name" }
     fun setPlaylistSort(v: String) { try { prefs.edit().putString(KEY_PLAYLIST_SORT, if (v == "updated") "updated" else "name").apply() } catch (_: Exception) {} }
+    fun getSongSort(): String = try {
+        val v = prefs.getString(KEY_SONG_SORT, "title") ?: "title"
+        if (v in SONG_SORTS) v else "title"
+    } catch (_: Exception) { "title" }
+    fun setSongSort(v: String) {
+        try { prefs.edit().putString(KEY_SONG_SORT, if (v in SONG_SORTS) v else "title").apply() } catch (_: Exception) {}
+    }
     fun getAlbumGridCols(): Int = try { if (prefs.getInt(KEY_ALBUM_GRID, 2) == 3) 3 else 2 } catch (_: Exception) { 2 }
     fun setAlbumGridCols(n: Int) { try { prefs.edit().putInt(KEY_ALBUM_GRID, if (n == 3) 3 else 2).apply() } catch (_: Exception) {} }
 

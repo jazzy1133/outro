@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
         try {
             ThemeController.init(Graph.settings.getThemeMode())
             ThemeController.initDynamic(Graph.settings.isDynamicColor())
+            ThemeController.initAccent(Graph.settings.getAccentName())
         } catch (_: Exception) {}
         // (Smart Offline Mix auto-sync is triggered from Nav() once the
         // session is restored, so it never races the login.)
@@ -119,9 +120,11 @@ class MainActivity : ComponentActivity() {
             setContent {
                 val themeMode by ThemeController.mode.collectAsState()
                 val dynamicColor by ThemeController.dynamicColor.collectAsState()
+                val accentName by ThemeController.accentName.collectAsState()
                 OpusTheme(
                     darkTheme = themeMode != ThemeController.LIGHT,
-                    dynamicColor = dynamicColor
+                    dynamicColor = dynamicColor,
+                    accent = ThemeController.accentColor(accentName)
                 ) {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         Nav()

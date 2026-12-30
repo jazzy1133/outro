@@ -3,10 +3,11 @@
 # Requires: JDK 17, Android SDK, kotlin-compiler-embeddable 2.1.0, dependencies in libs/
 set -euo pipefail
 
-export JAVA_HOME=/home/hatch/jdk/jdk-17.0.20.1+1
+export JAVA_HOME="${JAVA_HOME:-$HOME/jdk/jdk-17.0.20.1+1}"
 export PATH=$JAVA_HOME/bin:$PATH
 
-PROJECT=~/workspace/jazzy
+PROJECT="${OUTRO_PROJECT:-$(cd "$(dirname "$0")/.." && pwd)}"
+export OUTRO_PROJECT="$PROJECT"
 LIBS=$PROJECT/libs
 BUILD=$PROJECT/build-manual
 ANDROID_SDK=~/android-sdk
@@ -102,9 +103,9 @@ echo "Deduplicating AAR resources..."
 python3 << 'PYEOF'
 import os, re, shutil
 
-build = '/home/hatch/workspace/jazzy/build-manual'
+build = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual')
 aar_base = os.path.join(build, 'aar-extract')
-app_res = '/home/hatch/workspace/jazzy/app/src/main/res'
+app_res = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'app/src/main/res')
 dedup_base = os.path.join(build, 'aar-res-dedup')
 shutil.rmtree(dedup_base, ignore_errors=True)
 os.makedirs(dedup_base, exist_ok=True)
@@ -227,8 +228,8 @@ mkdir -p $BUILD/r-lib-src
 python3 << 'PYEOF'
 import os, re, glob
 
-aar_extract = os.environ.get('AAR_EXTRACT_DIR', '/home/hatch/workspace/jazzy/build-manual/aar-extract')
-out_base = '/home/hatch/workspace/jazzy/build-manual/r-lib-src'
+aar_extract = os.environ.get('AAR_EXTRACT_DIR', os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/aar-extract'))
+out_base = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/r-lib-src')
 
 # All libraries now get real compiled resources above, so NONE need synthetic R.
 # Their R classes are generated with real IDs from aapt2's link output below.
@@ -301,8 +302,8 @@ $BUILD_TOOLS/aapt2 link \
   --rename-manifest-package com.opus.music \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 38 \
-  --version-name "1.4.8-test2" \
+  --version-code 41 \
+  --version-name "1.5.1" \
   $BUILD/res-out/*.flat $UI_RES_FLATS
 
 # Fix: Generate material3 R with REAL IDs from aapt2's output.
@@ -312,7 +313,7 @@ python3 << 'PYEOF'
 import os, re
 
 # Parse app's R.java for real IDs
-app_r = '/home/hatch/workspace/jazzy/build-manual/r-src/com/opus/music/R.java'
+app_r = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/r-src/com/opus/music/R.java')
 id_map = {}
 with open(app_r) as f:
     content = f.read()
@@ -324,7 +325,7 @@ with open(app_r) as f:
 # from the app's R (aapt2 link output). Package name comes from each AAR's manifest.
 import re as _re
 import glob as _glob2
-for _aardir in _glob2.glob('/home/hatch/workspace/jazzy/build-manual/aar-extract/*'):
+for _aardir in _glob2.glob(os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/aar-extract/*')):
     _libname = os.path.basename(_aardir.rstrip('/'))
     _manifest = os.path.join(_aardir, 'AndroidManifest.xml')
     _r_txt = os.path.join(_aardir, 'R.txt')
@@ -351,7 +352,7 @@ for _aardir in _glob2.glob('/home/hatch/workspace/jazzy/build-manual/aar-extract
         continue
     if not _resources:
         continue
-    _out_dir = '/home/hatch/workspace/jazzy/build-manual/r-lib-src/' + _pkg.replace('.', '/')
+    _out_dir = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/r-lib-src/') + _pkg.replace('.', '/')
     os.makedirs(_out_dir, exist_ok=True)
     with open(os.path.join(_out_dir, 'R.java'), 'w') as f:
         f.write(f'package {_pkg};\n\npublic final class R {{\n')
@@ -368,7 +369,7 @@ for _aardir in _glob2.glob('/home/hatch/workspace/jazzy/build-manual/aar-extract
 print(f"Generated real-ID R classes for all AAR libraries")
 # Legacy single-lib block below kept for reference; replaced by loop above.
 if False:
-    r_txt = '/home/hatch/workspace/jazzy/build-manual/aar-extract/material3-android-1.3.0/R.txt'
+    r_txt = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/aar-extract/material3-android-1.3.0/R.txt')
     resources = {}
     with open(r_txt) as f:
         for line in f:
@@ -377,7 +378,7 @@ if False:
                 rtype, name = parts[1], parts[2]
                 real_id = id_map.get(name, '0x0')
                 resources.setdefault(rtype, []).append((name, real_id))
-    out_dir = '/home/hatch/workspace/jazzy/build-manual/r-lib-src/androidx/compose/material3'
+    out_dir = os.path.join(os.environ.get('OUTRO_PROJECT', os.path.expanduser('~/workspace/jazzy')), 'build-manual/r-lib-src/androidx/compose/material3')
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, 'R.java'), 'w') as f:
         f.write('package androidx.compose.material3;\n\npublic final class R {\n')

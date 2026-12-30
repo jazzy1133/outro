@@ -92,7 +92,14 @@ class SubsonicClient(val config: ServerConfig) {
         if (coverArtId.isNullOrBlank()) return null
         // R2 two buckets: thumb / large. HQ toggle switches bucket sizes.
         val hq = try { com.opus.music.Graph.settings.isArtworkHighQuality() } catch (_: Exception) { true }
-        val bucket = if (size <= 300) (if (hq) 384 else 192) else (if (hq) 1024 else 768)
+        // Display-sized buckets (1.5.1): a 52dp row thumb needs ~192px,
+        // not 384 — half the bytes + server resize per row while scrolling.
+        val bucket = when {
+            size <= 200 -> 192
+            size <= 300 -> if (hq) 256 else 192
+            size <= 500 -> if (hq) 384 else 256
+            else -> if (hq) 1024 else 768
+        }
         return "${baseUrl}rest/getCoverArt.view?id=${URLEncoder.encode(coverArtId, "UTF-8")}&" +
             authQuery("&size=$bucket")
     }

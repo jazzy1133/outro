@@ -652,7 +652,8 @@ fun SlidingSegmented(
                         fontWeight = FontWeight.Bold,
                         color = if (i == selected) scheme.onPrimary
                             else scheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }
@@ -672,8 +673,8 @@ fun Modifier.cascadeItem(index: Int, key: Any?): Modifier {
     if (reduce || index >= 8 || playedKey in cascadePlayed) return this
     val anim = remember(key, index) { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(key, index) {
-        delay(index * 70L)
-        anim.animateTo(1f, tween(380, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)))
+        delay(index * 45L)
+        anim.animateTo(1f, tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)))
         cascadePlayed.add(playedKey)
     }
     return this.graphicsLayer {
@@ -760,15 +761,17 @@ fun ShrinkingLargeTitle(
     maxLines: Int = 1
 ) {
     val reduce = rememberReduceMotion()
-    val offset = if (listState.firstVisibleItemIndex == 0)
-        listState.firstVisibleItemScrollOffset else 400
-    val frac = if (reduce) 0f else (offset / 160f).coerceIn(0f, 1f)
     Text(
         text,
         style = style ?: MaterialTheme.typography.headlineLarge,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.graphicsLayer {
+            // Read scroll state in the DRAW phase (1.5.1): reading it
+            // in composition recomposed the header every scroll frame.
+            val offset = if (listState.firstVisibleItemIndex == 0)
+                listState.firstVisibleItemScrollOffset else 400
+            val frac = if (reduce) 0f else (offset / 160f).coerceIn(0f, 1f)
             val s = 1f - 0.45f * frac
             scaleX = s; scaleY = s
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
